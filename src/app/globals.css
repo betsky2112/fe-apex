@@ -1,14 +1,29 @@
 @import "tailwindcss";
 @import "katex/dist/katex.min.css";
 
+@theme {
+  --color-slate-950: #EAEAEA;
+  --color-slate-900: #EEEEEE;
+  --color-slate-800: #E0E0E0;
+  --color-slate-700: #929AAB;
+  --color-slate-600: #717786;
+  --color-slate-500: #929AAB;
+  --color-slate-400: #5C6370;
+  --color-slate-300: #393E46;
+  --color-slate-200: #393E46;
+  --color-slate-100: #25292E;
+}
+
 :root {
-  --background: #090D16;
-  --foreground: #F1F5F9;
-  --surface: #111827;
-  --surface-hover: #1F2937;
-  --border: #1E293B;
-  --accent-primary: #6366F1;
-  --accent-secondary: #06B6D4;
+  --background: #F7F7F7;
+  --foreground: #393E46;
+  --surface: #EEEEEE;
+  --surface-hover: #E4E4E4;
+  --border: rgba(146, 154, 171, 0.3);
+  --accent-primary: #393E46;
+  --accent-secondary: #929AAB;
+  --accent-neutral: #EEEEEE;
+  --accent-canvas: #F7F7F7;
   --accent-success: #10B981;
   --accent-warning: #F59E0B;
   --accent-danger: #EF4444;
@@ -17,43 +32,44 @@
 body {
   background-color: var(--background);
   color: var(--foreground);
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen, Ubuntu, Cantarell, "Fira Sans", "Droid Sans", "Helvetica Neue", sans-serif;
+  font-family: var(--font-geist-sans), -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   overflow-x: hidden;
 }
 
-/* Custom scrollbar */
+/* Eye-friendly custom scrollbar */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 ::-webkit-scrollbar-track {
-  background: #0B0F17;
+  background: #F7F7F7;
 }
 ::-webkit-scrollbar-thumb {
-  background: #1E293B;
+  background: #929AAB;
   border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #334155;
+  background: #393E46;
 }
 
-/* Glowing utilities */
+/* Subtle, non-glaring utility elevations tailored to the palette */
 .glow-primary {
-  box-shadow: 0 0 25px -5px rgba(99, 102, 241, 0.35);
+  box-shadow: 0 4px 20px -2px rgba(57, 62, 70, 0.08);
 }
 
 .glow-cyan {
-  box-shadow: 0 0 25px -5px rgba(6, 182, 212, 0.35);
+  box-shadow: 0 4px 20px -2px rgba(146, 154, 171, 0.12);
 }
 
 .glow-success {
-  box-shadow: 0 0 25px -5px rgba(16, 185, 129, 0.35);
+  box-shadow: 0 4px 20px -2px rgba(16, 185, 129, 0.15);
 }
 
 .glass-panel {
-  background: rgba(17, 24, 39, 0.7);
+  background: rgba(255, 255, 255, 0.95);
   backdrop-filter: blur(12px);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(146, 154, 171, 0.32);
+  box-shadow: 0 4px 20px -2px rgba(57, 62, 70, 0.06);
 }
 
 /* KaTeX custom sizing tweaks */
@@ -63,3 +79,158 @@ body {
   overflow-y: hidden;
   padding: 0.25rem 0;
 }
+
+.katex {
+  color: inherit;
+}
+
+/* ==========================================================================
+   HIGH-CONVERTING SAAS ANIMATION KEYFRAMES & UTILITIES (60 FPS GPU-ACCELERATED)
+   ========================================================================== */
+
+/* 1. Dynamic Headline Text Rotator */
+@keyframes textSlideFadeUp {
+  0% {
+    opacity: 0;
+    transform: translateY(12px) scale(0.98);
+    filter: blur(4px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    filter: blur(0);
+  }
+}
+
+.animate-text-rotate {
+  animation: textSlideFadeUp 0.45s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* 2. Soft Shake for Interactive Feedback */
+@keyframes softShake {
+  0%, 100% { transform: translateX(0); }
+  20%, 60% { transform: translateX(-4px); }
+  40%, 80% { transform: translateX(4px); }
+}
+
+.animate-soft-shake {
+  animation: softShake 0.4s ease-in-out;
+}
+
+/* 3. Floating Social Proof Toast */
+@keyframes toastSlideUp {
+  0% {
+    opacity: 0;
+    transform: translateY(20px) scale(0.95);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-toast-slide-up {
+  animation: toastSlideUp 0.4s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* 4. Ambient Floating Math Symbols */
+@keyframes floatSlow1 {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) rotate(0deg);
+  }
+  50% {
+    transform: translate3d(6px, -18px, 0) rotate(6deg);
+  }
+}
+
+@keyframes floatSlow2 {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) rotate(0deg);
+  }
+  50% {
+    transform: translate3d(-10px, -24px, 0) rotate(-8deg);
+  }
+}
+
+@keyframes floatSlow3 {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) rotate(0deg);
+  }
+  50% {
+    transform: translate3d(8px, -14px, 0) rotate(4deg);
+  }
+}
+
+.animate-float-1 {
+  animation: floatSlow1 7s ease-in-out infinite;
+}
+
+.animate-float-2 {
+  animation: floatSlow2 9s ease-in-out infinite;
+}
+
+.animate-float-3 {
+  animation: floatSlow3 8s ease-in-out infinite;
+}
+
+/* 5. Ambient Gradient Glow Drift */
+@keyframes ambientDrift {
+  0%, 100% {
+    transform: translate(0, 0) scale(1);
+  }
+  50% {
+    transform: translate(25px, -20px) scale(1.08);
+  }
+}
+
+.animate-ambient-drift {
+  animation: ambientDrift 14s ease-in-out infinite alternate;
+}
+
+/* 6. Border Shimmer on Best Value Pricing Card */
+@keyframes borderShimmer {
+  0% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+  100% {
+    background-position: 0% 50%;
+  }
+}
+
+.animate-shimmer-border {
+  background-size: 200% 200%;
+  animation: borderShimmer 4s ease infinite;
+}
+
+/* 7. Target Section Arrival Glow & Pulse (Tab Navigation Animation) */
+html {
+  scroll-behavior: smooth;
+}
+
+@keyframes targetArrivalPulse {
+  0% {
+    transform: scale(0.995);
+    box-shadow: 0 0 0 0 rgba(99, 102, 241, 0.45);
+  }
+  30% {
+    transform: scale(1.012);
+    box-shadow: 0 10px 30px -4px rgba(99, 102, 241, 0.35);
+  }
+  60% {
+    transform: scale(1.004);
+    box-shadow: 0 4px 15px -2px rgba(99, 102, 241, 0.2);
+  }
+  100% {
+    transform: scale(1);
+    box-shadow: none;
+  }
+}
+
+.animate-target-arrival {
+  animation: targetArrivalPulse 1.4s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  will-change: transform, box-shadow;
+}
+

@@ -47,7 +47,7 @@ export const MathRenderer: React.FC<MathRendererProps> = ({ content, className =
 
   return (
     <div
-      className={`prose prose-invert max-w-none text-slate-200 leading-relaxed ${className}`}
+      className={`prose max-w-none text-[#393E46] leading-relaxed ${className}`}
       dangerouslySetInnerHTML={{ __html: renderedHtml }}
     />
   );

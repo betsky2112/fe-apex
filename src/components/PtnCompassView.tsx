@@ -1,7 +1,20 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { Compass, GraduationCap, TrendingUp, AlertCircle, CheckCircle, Award, Sparkles, Brain } from 'lucide-react';
+import {
+  Compass,
+  GraduationCap,
+  TrendingUp,
+  AlertCircle,
+  CheckCircle,
+  Award,
+  Sparkles,
+  Brain,
+  Search,
+  Filter,
+  Check,
+  RotateCcw,
+} from 'lucide-react';
 
 interface PTNProgram {
   id: string;
@@ -22,20 +35,65 @@ interface ProbabilityResult {
   tierDescription: string;
 }
 
+// Situational RIASEC Question Definitions
+const RIASEC_QUESTIONS = [
+  {
+    key: 'realistic',
+    title: 'Realistic (Praktikal & Keteknikan)',
+    scenario: 'Saya gemar merancang sistem kerja mesin, perangkat keras komputer, atau eksperimen laboratorium fisik.',
+    defaultScore: 3,
+  },
+  {
+    key: 'investigative',
+    title: 'Investigative (Riset & Logika Sains)',
+    scenario: 'Saya antusias memecahkan teka-teki logika matematika, pemodelan data, dan analisis hipotesis ilmiah.',
+    defaultScore: 4,
+  },
+  {
+    key: 'artistic',
+    title: 'Artistic (Kreativitas & Desain)',
+    scenario: 'Saya tertarik merancang arsitektur visual, menulis esai naratif kritis, fotografi, atau karya seni multimedia.',
+    defaultScore: 2,
+  },
+  {
+    key: 'social',
+    title: 'Social (Pelayanan & Edukasi)',
+    scenario: 'Saya menikmati mengajar materi belajar ke teman, konseling kesehatan/psikologi, dan berdiskusi sosial.',
+    defaultScore: 3,
+  },
+  {
+    key: 'enterprising',
+    title: 'Enterprising (Kepemimpinan & Bisnis)',
+    scenario: 'Saya suka memimpin inisiatif proyek, debat diplomasi, manajemen organisasi, dan strategi wirausaha.',
+    defaultScore: 4,
+  },
+  {
+    key: 'conventional',
+    title: 'Conventional (Akurasi & Pengarsipan Data)',
+    scenario: 'Saya teliti dan cermat dalam menyusun alur kerja terstruktur, kalkulasi akuntansi, dan rekam data kuantitatif.',
+    defaultScore: 3,
+  },
+];
+
 export const PtnCompassView: React.FC = () => {
   const [programs, setPrograms] = useState<PTNProgram[]>([]);
   const [selectedProgramId, setSelectedProgramId] = useState<string>('ptn-001');
   const [userScore, setUserScore] = useState<number>(685);
+  const [cachedExamScore, setCachedExamScore] = useState<number | null>(null);
   const [probResult, setProbResult] = useState<ProbabilityResult | null>(null);
 
+  // Search & Filter state
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [categoryFilter, setCategoryFilter] = useState<'ALL' | 'SAINTEK' | 'SOSHUM'>('ALL');
+
   // RIASEC Assessment States
-  const [riasec, setRiasec] = useState({
-    realistic: 45,
-    investigative: 85,
-    artistic: 40,
-    social: 60,
-    enterprising: 75,
-    conventional: 55,
+  const [riasecRatings, setRiasecRatings] = useState<Record<string, number>>({
+    realistic: 3,
+    investigative: 4,
+    artistic: 2,
+    social: 3,
+    enterprising: 4,
+    conventional: 3,
   });
   const [riasecResult, setRiasecResult] = useState<{
     primaryCode: string;
@@ -43,8 +101,29 @@ export const PtnCompassView: React.FC = () => {
     suggestedMajors: string[];
   } | null>(null);
 
-  // 1. Fetch PTN Programs
+  // 1. Fetch PTN Programs & Sync Score with Latest CBT Exam
   useEffect(() => {
+    try {
+      const stored = localStorage.getItem('apex_last_exam_result');
+      if (stored) {
+        const parsed = JSON.parse(stored);
+        if (parsed.totalIrtScore && typeof parsed.totalIrtScore === 'number') {
+          setUserScore(parsed.totalIrtScore);
+          setCachedExamScore(parsed.totalIrtScore);
+        }
+      }
+    } catch {
+      // Ignore parse error
+    }
+
+    const handleExamCompleted = (e: any) => {
+      if (e.detail?.totalIrtScore) {
+        setUserScore(e.detail.totalIrtScore);
+        setCachedExamScore(e.detail.totalIrtScore);
+      }
+    };
+    window.addEventListener('apex_exam_completed', handleExamCompleted);
+
     async function fetchPrograms() {
       try {
         const res = await fetch('http://localhost:4000/api/ptn/programs');
@@ -52,11 +131,15 @@ export const PtnCompassView: React.FC = () => {
           const data = await res.json();
           setPrograms(data.programs || []);
         }
-      } catch (err) {
+      } catch {
         console.warn('Backend unavailable for PTN programs.');
       }
     }
     fetchPrograms();
+
+    return () => {
+      window.removeEventListener('apex_exam_completed', handleExamCompleted);
+    };
   }, []);
 
   // 2. Compute Probability when score or program changes
@@ -82,7 +165,7 @@ export const PtnCompassView: React.FC = () => {
             tierDescription: data.tierDescription,
           });
         }
-      } catch (err) {
+      } catch {
         console.warn('Backend unavailable for probability calculation.');
       }
     }
@@ -92,21 +175,37 @@ export const PtnCompassView: React.FC = () => {
   // 3. Evaluate RIASEC Holland Assessment
   const handleEvaluateRiasec = async () => {
     try {
+      // Convert Likert scale (1-5) to 0-100 percentage
+      const riasecPercentages = Object.fromEntries(
+        Object.entries(riasecRatings).map(([k, v]) => [k, Math.round((v / 5) * 100)])
+      );
+
       const res = await fetch('http://localhost:4000/api/ptn/riasec', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(riasec),
+        body: JSON.stringify(riasecPercentages),
       });
       if (res.ok) {
         const data = await res.json();
         setRiasecResult(data.result);
       }
-    } catch (err) {
+    } catch {
       alert('Gagal mengevaluasi psikometrik.');
     }
   };
 
-  const selectedProgram = programs.find(p => p.id === selectedProgramId);
+  // Filter programs based on search and category
+  const filteredPrograms = programs.filter(p => {
+    const matchesSearch =
+      p.universityName.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      p.programName.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      p.facultyName.toLowerCase().includes(searchQuery.toLowerCase());
+    const matchesCategory =
+      categoryFilter === 'ALL' || p.category.toUpperCase() === categoryFilter;
+    return matchesSearch && matchesCategory;
+  });
+
+  const selectedProgram = programs.find(p => p.id === selectedProgramId) || filteredPrograms[0];
 
   return (
     <div className="max-w-6xl mx-auto py-8 px-4 sm:px-6 lg:px-8 space-y-8">
@@ -116,7 +215,7 @@ export const PtnCompassView: React.FC = () => {
           <div className="w-8 h-8 rounded-lg bg-indigo-600/20 border border-indigo-500/30 flex items-center justify-center text-indigo-400">
             <Compass className="w-5 h-5" />
           </div>
-          <h2 className="text-2xl font-bold text-white">Kompas Strategis PTN & Prediksi Penerimaan</h2>
+          <h2 className="text-2xl font-bold text-[#393E46]">Kompas Strategis PTN & Prediksi Penerimaan</h2>
         </div>
         <p className="text-sm text-slate-400 mt-1">
           Model probabilitas sigmoid terkalibrasi skor IRT aktual, daya tampung, rasio peminat, dan profil minat bakat Holland (RIASEC)
@@ -128,26 +227,75 @@ export const PtnCompassView: React.FC = () => {
         {/* Left 2 Cols: Acceptance Probability Simulator */}
         <div className="lg:col-span-2 space-y-6">
           <div className="glass-panel rounded-2xl p-6 sm:p-8 border border-slate-800 glow-primary">
-            <h3 className="font-semibold text-base text-slate-200 mb-4 flex items-center gap-2">
-              <GraduationCap className="w-5 h-5 text-indigo-400" /> Kalibrasi Target Program Studi
-            </h3>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
+              <h3 className="font-semibold text-base text-slate-200 flex items-center gap-2">
+                <GraduationCap className="w-5 h-5 text-indigo-400" /> Kalibrasi Target Program Studi
+              </h3>
 
-            {/* University & Program Selector */}
+              {cachedExamScore && (
+                <button
+                  type="button"
+                  onClick={() => setUserScore(cachedExamScore)}
+                  className="px-3 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-900 text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer self-start sm:self-auto"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
+                  <span>Sync Skor Tryout: {cachedExamScore} Poin</span>
+                </button>
+              )}
+            </div>
+
+            {/* University & Program Explorer with Search & Category Filter */}
             <div className="space-y-4 mb-6">
+              {/* Search & Filter Bar */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <div className="sm:col-span-2 relative">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={e => setSearchQuery(e.target.value)}
+                    placeholder="Cari universitas atau jurusan (misal: UI, Informatika, Kedokteran)..."
+                    className="w-full bg-slate-900 border border-slate-700 rounded-xl pl-10 pr-3.5 py-2.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-indigo-500 transition"
+                  />
+                </div>
+
+                <div className="inline-flex rounded-xl bg-slate-900 border border-slate-800 p-1">
+                  {(['ALL', 'SAINTEK', 'SOSHUM'] as const).map(cat => (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => setCategoryFilter(cat)}
+                      className={`flex-1 py-1.5 text-[11px] font-semibold rounded-lg transition cursor-pointer ${
+                        categoryFilter === cat
+                          ? 'bg-indigo-600 text-white shadow-sm'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {cat === 'ALL' ? 'Semua' : cat}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Selector */}
               <div>
                 <label className="block text-xs font-medium text-slate-400 mb-1.5">
-                  Pilih Program Studi PTN Impian:
+                  Pilih Program Studi PTN Impian ({filteredPrograms.length} jurusan ditemukan):
                 </label>
                 <select
-                  value={selectedProgramId}
+                  value={selectedProgram?.id || selectedProgramId}
                   onChange={e => setSelectedProgramId(e.target.value)}
-                  className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-3 text-sm text-slate-200 focus:outline-none focus:border-indigo-500"
+                  className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-3 text-sm text-slate-200 focus:outline-none focus:border-indigo-500 cursor-pointer"
                 >
-                  {programs.map(p => (
-                    <option key={p.id} value={p.id}>
-                      {p.universityName} — {p.programName} ({p.category}) [Cutoff: {p.estimatedCutoff}]
-                    </option>
-                  ))}
+                  {filteredPrograms.length > 0 ? (
+                    filteredPrograms.map(p => (
+                      <option key={p.id} value={p.id}>
+                        {p.universityName} — {p.programName} ({p.category}) [Cutoff: {p.estimatedCutoff}]
+                      </option>
+                    ))
+                  ) : (
+                    <option value="">Tidak ada program studi yang cocok dengan pencarian.</option>
+                  )}
                 </select>
               </div>
 
@@ -223,7 +371,7 @@ export const PtnCompassView: React.FC = () => {
                       Tier: {probResult.tier} CHOICE
                     </span>
 
-                    <h4 className="text-xl font-bold text-white mt-2">
+                    <h4 className="text-xl font-bold text-[#393E46] mt-2">
                       Peluang Lolos: {(probResult.passProbability * 100).toFixed(1)}%
                     </h4>
                     <p className="text-xs text-slate-300 mt-1 max-w-md">
@@ -250,54 +398,54 @@ export const PtnCompassView: React.FC = () => {
           </div>
         </div>
 
-        {/* Right Col: Holland RIASEC Psychometric Mini-Survey */}
+        {/* Right Col: Holland RIASEC Psychometric Situational Questionnaire */}
         <div className="space-y-6">
           <div className="glass-panel rounded-2xl p-6 border border-slate-800">
             <h3 className="font-semibold text-base text-slate-200 mb-1 flex items-center gap-2">
-              <Brain className="w-5 h-5 text-cyan-400" /> Profil Minat Bakat RIASEC
+              <Brain className="w-5 h-5 text-cyan-400" /> Kuesioner Minat Bakat RIASEC
             </h3>
             <p className="text-xs text-slate-400 mb-4">
-              Uji preferensi karir untuk mendapatkan kesesuaian jurusan PTN
+              Jawab 6 situasi aktivitas berikut (1 = Sangat Tidak Suka $\rightarrow$ 5 = Sangat Tertarik)
             </p>
 
-            <div className="space-y-3.5 mb-6">
-              {[
-                { key: 'realistic', label: 'Realistic (Teknik, Praktikal)' },
-                { key: 'investigative', label: 'Investigative (Sains, Riset, Logika)' },
-                { key: 'artistic', label: 'Artistic (Kreatif, Desain, Bahasa)' },
-                { key: 'social', label: 'Social (Pendidikan, Pelayanan, Medis)' },
-                { key: 'enterprising', label: 'Enterprising (Bisnis, Manajemen)' },
-                { key: 'conventional', label: 'Conventional (Data, Akuntansi)' },
-              ].map(item => (
-                <div key={item.key}>
-                  <div className="flex justify-between text-xs mb-1">
-                    <span className="text-slate-300">{item.label}</span>
-                    <span className="font-mono text-indigo-400">
-                      {(riasec as any)[item.key]}%
-                    </span>
+            <div className="space-y-4 mb-6">
+              {RIASEC_QUESTIONS.map(q => {
+                const currentRating = riasecRatings[q.key] || 3;
+                return (
+                  <div key={q.key} className="p-3 bg-slate-900/60 rounded-xl border border-slate-800/80 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-slate-200">{q.title}</span>
+                      <span className="font-mono text-xs text-cyan-400 font-bold">{currentRating}/5</span>
+                    </div>
+                    <p className="text-[11px] text-slate-400 leading-relaxed">{q.scenario}</p>
+
+                    {/* 5-Level Likert Pills */}
+                    <div className="grid grid-cols-5 gap-1 pt-1">
+                      {[1, 2, 3, 4, 5].map(val => (
+                        <button
+                          key={val}
+                          type="button"
+                          onClick={() => setRiasecRatings(prev => ({ ...prev, [q.key]: val }))}
+                          className={`py-1 text-center rounded-lg text-[10px] font-bold transition cursor-pointer ${
+                            currentRating === val
+                              ? 'bg-cyan-600 text-white shadow-sm ring-1 ring-cyan-400'
+                              : 'bg-slate-800 text-slate-400 hover:bg-slate-700 hover:text-slate-200'
+                          }`}
+                        >
+                          {val}
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                  <input
-                    type="range"
-                    min="0"
-                    max="100"
-                    value={(riasec as any)[item.key]}
-                    onChange={e =>
-                      setRiasec(prev => ({
-                        ...prev,
-                        [item.key]: parseInt(e.target.value, 10),
-                      }))
-                    }
-                    className="w-full accent-cyan-500 h-1.5"
-                  />
-                </div>
-              ))}
+                );
+              })}
             </div>
 
             <button
               onClick={handleEvaluateRiasec}
-              className="w-full py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold transition flex items-center justify-center gap-2 shadow-md shadow-cyan-600/30"
+              className="w-full py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold transition flex items-center justify-center gap-2 shadow-md shadow-cyan-600/30 cursor-pointer"
             >
-              <Sparkles className="w-4 h-4" /> Analisis Kode Holland
+              <Sparkles className="w-4 h-4" /> Analisis Kode Holland & Rekomendasi Jurusan
             </button>
 
             {/* Results */}

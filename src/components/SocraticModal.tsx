@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Sparkles, Shield, Send, X, Bot, User, ChevronRight, AlertCircle } from 'lucide-react';
 import { MathRenderer } from './MathRenderer';
 
@@ -34,6 +34,21 @@ export const SocraticModal: React.FC<SocraticModalProps> = ({ isOpen, onClose, q
   const [inputText, setInputText] = useState('');
   const [isLoading, setIsLoading] = useState(false);
 
+  // Reset conversation and tier whenever student switches to another question
+  useEffect(() => {
+    if (question?.id) {
+      setCurrentTier(1);
+      setMessages([
+        {
+          role: 'assistant',
+          tier: 1,
+          content: `Halo! Saya **Apex Socratic AI Mentor**. 🧠\n\nSaya tidak akan langsung memberikan kunci jawaban akhir, melainkan memandu pemikiranmu langkah demi langkah agar pemahamanmu melekat kuat.\n\nPada soal **${question.topic} (${question.subtopic})** ini, konsep dasar atau rumus awal apa yang terlintas di pikiranmu saat pertama kali membaca soal?`,
+        },
+      ]);
+      setInputText('');
+    }
+  }, [question?.id]);
+
   if (!isOpen) return null;
 
   const handleSendMessage = async (customPrompt?: string) => {
@@ -53,6 +68,7 @@ export const SocraticModal: React.FC<SocraticModalProps> = ({ isOpen, onClose, q
           questionId: question.id,
           currentTier,
           userMessage: textToSend,
+          history: newMessages.map(m => ({ role: m.role, content: m.content })),
         }),
       });
 
