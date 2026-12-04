@@ -34,7 +34,8 @@ interface AuthContextType {
     email: string,
     password: string,
     targetUniversity?: string,
-    targetMajor?: string
+    targetMajor?: string,
+    targetProgramId?: string
   ) => Promise<ActionResult>;
   logout: () => Promise<void>;
   refreshSession: () => Promise<void>;
@@ -171,7 +172,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     email: string,
     password: string,
     targetUniversity?: string,
-    targetMajor?: string
+    targetMajor?: string,
+    targetProgramId?: string
   ): Promise<ActionResult> => {
     try {
       const data = await apiClient<{ success: boolean; user: UserProfile; message?: string }>(
@@ -184,6 +186,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             password,
             targetUniversity,
             targetMajor,
+            targetProgramId,
           }),
         }
       );

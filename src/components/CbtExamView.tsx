@@ -27,11 +27,13 @@ import {
   Play,
   ArrowRight,
   Trash2,
+  Compass,
 } from 'lucide-react';
 import { MathRenderer } from './MathRenderer';
 import { SocraticModal } from './SocraticModal';
 import { useAuth } from '../context/AuthContext';
 import { apiClient, ApiError } from '../lib/api';
+import { SUBTEST_LABELS, type TargetEvaluation } from '../server/engines/ptn';
 
 export interface Question {
   id: string;
@@ -93,6 +95,7 @@ interface ExamSummary {
     freezeQuestionsCount: number;
     pacingScore: number;
   };
+  targetEvaluation?: TargetEvaluation | null;
 }
 
 interface SocraticQuestionPayload {
@@ -707,6 +710,30 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({
       return true;
     });
     const violationsCount = examResult.telemetryViolations ?? 0;
+    const targetEval = examResult.targetEvaluation ?? null;
+    const targetReadiness = targetEval?.readiness ?? null;
+    const targetPriorityKeys = targetEval?.strategy.prioritySubtests ?? [];
+    const weakestPriority =
+      targetPriorityKeys.length > 0
+        ? [...targetPriorityKeys].sort((a, b) => {
+            const accA = examResult.subtestBreakdown[a]?.accuracy ?? 100;
+            const accB = examResult.subtestBreakdown[b]?.accuracy ?? 100;
+            return accA - accB;
+          })[0]
+        : 'PENGETAHUAN_KUANTITATIF';
+    const weakestPriorityLabel = SUBTEST_LABELS[weakestPriority]?.short || weakestPriority;
+    const targetTierBadge =
+      targetReadiness?.tier === 'SAFE'
+        ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+        : targetReadiness?.tier === 'TARGET'
+        ? 'bg-indigo-100 text-indigo-800 border-indigo-300'
+        : 'bg-amber-100 text-amber-900 border-amber-300';
+    const targetTierLabel =
+      targetReadiness?.tier === 'SAFE'
+        ? 'Pilihan Aman (SAFE)'
+        : targetReadiness?.tier === 'TARGET'
+        ? 'Realistis (TARGET)'
+        : 'Perlu Lompatan Skor (AMBITIOUS)';
 
     return (
       <div className="max-w-5xl mx-auto py-8 px-4 sm:px-6">
@@ -785,33 +812,144 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({
           <h3 className="text-base font-semibold text-[#393E46] mb-3">
             Breakdown Penguasaan Kognitif per Subtes:
           </h3>
-          <div className="space-y-3">
-            {Object.entries(examResult.subtestBreakdown).map(([subtest, stat]) => (
-              <div
-                key={subtest}
-                className="bg-white border border-[#929AAB]/30 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm"
-              >
+          {targetEval && (
+            <div className="mb-6 p-5 rounded-2xl bg-gradient-to-br from-white to-indigo-50/40 border border-indigo-200 shadow-sm space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
-                  <h4 className="font-medium text-sm text-[#393E46]">
-                    {subtest.replace(/_/g, ' ')}
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-700 block">
+                    Evaluasi Kesiapan Target PTN &amp; Program Studi
+                  </span>
+                  <h4 className="text-base font-bold text-[#393E46] mt-0.5">
+                    {targetEval.universityName} — {targetEval.programName}
                   </h4>
                   <p className="text-xs text-[#7A8290]">
-                    Benar {stat.correct}/{stat.total} butir • Akurasi {stat.accuracy}%
+                    {targetEval.facultyName} • {targetEval.category} • Klaster:{' '}
+                    <strong className="text-[#393E46]">{targetEval.strategy.clusterLabel}</strong>
                   </p>
                 </div>
-                <div className="flex items-center gap-4">
-                  <div className="w-32 bg-[#EEEEEE] rounded-full h-2 overflow-hidden">
-                    <div
-                      className="bg-gradient-to-r from-indigo-500 to-blue-500 h-full rounded-full transition-all duration-500"
-                      style={{ width: `${Math.min(100, Math.max(10, stat.accuracy))}%` }}
-                    />
+                {targetReadiness && (
+                  <div className="flex items-center gap-3 bg-white px-3.5 py-2 rounded-xl border border-indigo-200 shrink-0">
+                    <div className="text-right">
+                      <span className="text-[10px] text-[#7A8290] block">Peluang Lolos</span>
+                      <span className="font-mono text-lg font-extrabold text-indigo-700">
+                        {Math.round(targetReadiness.passProbability * 100)}%
+                      </span>
+                    </div>
+                    <div className="h-7 w-px bg-[#929AAB]/30" />
+                    <div>
+                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${targetTierBadge}`}>
+                        {targetTierLabel}
+                      </span>
+                      <div className="text-[11px] font-mono text-[#393E46] mt-1">
+                        Skor {examResult.totalIrtScore} vs PG {targetEval.estimatedCutoff} (
+                        <strong
+                          className={
+                            targetReadiness.scoreDelta >= 0 ? 'text-emerald-700' : 'text-rose-700'
+                          }
+                        >
+                          {targetReadiness.scoreDelta >= 0
+                            ? `+${targetReadiness.scoreDelta}`
+                            : targetReadiness.scoreDelta}
+                        </strong>
+                        )
+                      </div>
+                    </div>
                   </div>
-                  <span className="font-mono font-bold text-sm text-indigo-700 min-w-[50px] text-right">
-                    {stat.score}
-                  </span>
-                </div>
+                )}
               </div>
-            ))}
+
+              <div className="space-y-2">
+                <div className="text-[11px] font-semibold text-[#393E46]">
+                  Subtes Prioritas Jurusan (Target penguasaan ≥ {targetEval.strategy.targetMasteryPercent}%):
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {targetPriorityKeys.map((key) => {
+                    const stat = examResult.subtestBreakdown[key];
+                    const label = SUBTEST_LABELS[key]?.short || key;
+                    const metTarget = stat
+                      ? stat.accuracy >= targetEval.strategy.targetMasteryPercent
+                      : false;
+                    return (
+                      <span
+                        key={key}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border ${
+                          !stat
+                            ? 'bg-white text-[#7A8290] border-[#929AAB]/30'
+                            : metTarget
+                            ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                            : 'bg-rose-50 text-rose-800 border-rose-300'
+                        }`}
+                      >
+                        {label}: {stat ? `${stat.accuracy}%` : 'Belum diuji di sesi ini'}
+                      </span>
+                    );
+                  })}
+                </div>
+                <p className="text-xs text-[#393E46]/85 leading-relaxed">
+                  {targetEval.strategy.focusNote}
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => void startNewSimulation('drill', weakestPriority)}
+                  className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer shadow-sm"
+                >
+                  <Zap className="w-3.5 h-3.5 text-amber-300" />
+                  <span>Drill Kilat 5 Soal {weakestPriorityLabel}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    window.dispatchEvent(new CustomEvent('apex_navigate_tab', { detail: 'ptn' }))
+                  }
+                  className="px-3.5 py-2 rounded-xl bg-white hover:bg-[#EEEEEE] border border-[#929AAB]/40 text-[#393E46] text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer"
+                >
+                  <Compass className="w-3.5 h-3.5 text-cyan-700" />
+                  <span>Lihat / Ubah di Kompas PTN</span>
+                </button>
+              </div>
+            </div>
+          )}
+          <div className="space-y-3">
+            {Object.entries(examResult.subtestBreakdown).map(([subtest, stat]) => {
+              const isPriorityForTarget =
+                examResult.targetEvaluation?.strategy.prioritySubtests.includes(subtest) ?? false;
+              return (
+                <div
+                  key={subtest}
+                  className="bg-white border border-[#929AAB]/30 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm"
+                >
+                  <div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h4 className="font-medium text-sm text-[#393E46]">
+                        {subtest.replace(/_/g, ' ')}
+                      </h4>
+                      {isPriorityForTarget && (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                          Prioritas Prodi
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-[#7A8290]">
+                      Benar {stat.correct}/{stat.total} butir • Akurasi {stat.accuracy}%
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-4">
+                    <div className="w-32 bg-[#EEEEEE] rounded-full h-2 overflow-hidden">
+                      <div
+                        className="bg-gradient-to-r from-indigo-500 to-blue-500 h-full rounded-full transition-all duration-500"
+                        style={{ width: `${Math.min(100, Math.max(10, stat.accuracy))}%` }}
+                      />
+                    </div>
+                    <span className="font-mono font-bold text-sm text-indigo-700 min-w-[50px] text-right">
+                      {stat.score}
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
           </div>
 
           {/* Metacognition & Pacing */}

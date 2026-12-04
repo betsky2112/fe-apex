@@ -42,6 +42,28 @@ export async function POST(request: NextRequest) {
 
     const maxTargets = auth.user.tier === 'FREE' && auth.user.role !== 'ADMIN' ? 1 : 4;
 
+    if (maxTargets === 1 && body.preference > 1) {
+      return NextResponse.json(
+        {
+          success: false,
+          message:
+            'Akun Free Tier hanya dapat menyimpan 1 pilihan prodi PTN. Upgrade ke PRO untuk menyimpan hingga 4 pilihan.',
+        },
+        { status: 403 }
+      );
+    }
+
+    const programExists = await prisma.pTNProgram.findUnique({
+      where: { id: body.ptnProgramId },
+      select: { id: true, universityName: true, programName: true },
+    });
+    if (!programExists) {
+      return NextResponse.json(
+        { success: false, message: 'Program studi PTN tidak ditemukan.' },
+        { status: 404 }
+      );
+    }
+
     const existingForProgram = await prisma.userPTNTarget.findUnique({
       where: {
         userId_ptnProgramId: {
@@ -51,7 +73,7 @@ export async function POST(request: NextRequest) {
       },
     });
 
-    if (!existingForProgram) {
+    if (!existingForProgram && maxTargets > 1) {
       const currentCount = await prisma.userPTNTarget.count({
         where: { userId: auth.user.id },
       });
@@ -59,43 +81,52 @@ export async function POST(request: NextRequest) {
         return NextResponse.json(
           {
             success: false,
-            message:
-              maxTargets === 1
-                ? 'Akun Free Tier hanya dapat menyimpan 1 pilihan prodi PTN. Upgrade ke PRO untuk menyimpan hingga 4 pilihan.'
-                : 'Maksimal 4 pilihan program studi PTN telah tercapai.',
+            message: 'Maksimal 4 pilihan program studi PTN telah tercapai.',
           },
           { status: 403 }
         );
       }
     }
 
-    const programExists = await prisma.pTNProgram.findUnique({
-      where: { id: body.ptnProgramId },
-      select: { id: true },
-    });
-    if (!programExists) {
-      return NextResponse.json(
-        { success: false, message: 'Program studi PTN tidak ditemukan.' },
-        { status: 404 }
-      );
-    }
+    const target = await prisma.$transaction(async (tx) => {
+      if (maxTargets === 1 && body.preference === 1) {
+        await tx.userPTNTarget.deleteMany({
+          where: {
+            userId: auth.user.id,
+            ptnProgramId: { not: body.ptnProgramId },
+          },
+        });
+      }
 
-    const target = await prisma.userPTNTarget.upsert({
-      where: {
-        userId_ptnProgramId: {
+      const saved = await tx.userPTNTarget.upsert({
+        where: {
+          userId_ptnProgramId: {
+            userId: auth.user.id,
+            ptnProgramId: body.ptnProgramId,
+          },
+        },
+        create: {
           userId: auth.user.id,
           ptnProgramId: body.ptnProgramId,
+          preference: body.preference,
         },
-      },
-      create: {
-        userId: auth.user.id,
-        ptnProgramId: body.ptnProgramId,
-        preference: body.preference,
-      },
-      update: {
-        preference: body.preference,
-      },
-      include: { ptnProgram: true },
+        update: {
+          preference: body.preference,
+        },
+        include: { ptnProgram: true },
+      });
+
+      if (body.preference === 1) {
+        await tx.user.update({
+          where: { id: auth.user.id },
+          data: {
+            targetUniversity: programExists.universityName,
+            targetMajor: programExists.programName,
+          },
+        });
+      }
+
+      return saved;
     });
 
     return NextResponse.json({

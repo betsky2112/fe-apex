@@ -6,6 +6,7 @@ import { requireAuth } from '@/server/auth';
 import { handleApiError } from '@/server/http';
 import { estimateThetaMAP, IrtItemResponse } from '@/server/engines/irt';
 import { CardRecord, CardState, FsrsScheduler, Rating } from '@/server/engines/fsrs';
+import { buildTargetEvaluation } from '@/server/engines/ptn';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -125,23 +126,29 @@ export async function POST(request: NextRequest) {
 
     // Load existing FSRS cards & knowledge states in batch (avoid N+1 queries)
     const evalQuestionIds = questionsToEvaluate.map((q) => q.id);
-    const [existingCards, existingKnowledgeStates, telemetryViolations] = await Promise.all([
-      prisma.fSRSCard.findMany({
-        where: {
-          userId: auth.user.id,
-          questionId: { in: evalQuestionIds },
-        },
-      }),
-      prisma.userKnowledgeState.findMany({
-        where: { userId: auth.user.id },
-      }),
-      prisma.cbtTelemetryLog.count({
-        where: {
-          sessionId: session.id,
-          eventType: { not: 'HEARTBEAT_SYNC' },
-        },
-      }),
-    ]);
+    const [existingCards, existingKnowledgeStates, telemetryViolations, primaryTargetRow] =
+      await Promise.all([
+        prisma.fSRSCard.findMany({
+          where: {
+            userId: auth.user.id,
+            questionId: { in: evalQuestionIds },
+          },
+        }),
+        prisma.userKnowledgeState.findMany({
+          where: { userId: auth.user.id },
+        }),
+        prisma.cbtTelemetryLog.count({
+          where: {
+            sessionId: session.id,
+            eventType: { not: 'HEARTBEAT_SYNC' },
+          },
+        }),
+        prisma.userPTNTarget.findFirst({
+          where: { userId: auth.user.id },
+          orderBy: { preference: 'asc' },
+          include: { ptnProgram: true },
+        }),
+      ]);
 
     const existingCardMap = new Map(existingCards.map((c) => [c.questionId, c]));
     const existingKnowledgeMap = new Map(
@@ -454,6 +461,13 @@ export async function POST(request: NextRequest) {
       }
     });
 
+    const targetEvaluation = buildTargetEvaluation({
+      program: primaryTargetRow?.ptnProgram,
+      customUniversity: auth.user.targetUniversity,
+      customMajor: auth.user.targetMajor,
+      latestIrtScore: irtResult.standardizedScore,
+    });
+
     return NextResponse.json({
       success: true,
       sessionId: session.id,
@@ -471,6 +485,7 @@ export async function POST(request: NextRequest) {
         pacing,
         telemetryViolations,
         isLateSubmission,
+        targetEvaluation,
       },
       evaluatedQuestions,
     });

@@ -25,6 +25,8 @@ export interface SeedQuestion {
   guessingC: number;
 }
 
+import { EXTRA_PTN_PROGRAMS, type SeedPtnProgram } from './ptnCatalogExtra';
+
 export const SEED_QUESTIONS: SeedQuestion[] = [
   // ==========================================
   // 1. PENGETAHUAN KUANTITATIF (PK)
@@ -1213,7 +1215,7 @@ export const SEED_QUESTIONS: SeedQuestion[] = [
   }
 ];
 
-export const SEED_PTN_PROGRAMS = [
+const CORE_PTN_PROGRAMS: SeedPtnProgram[] = [
   {
     id: 'ptn-001',
     universityName: 'Universitas Indonesia',
@@ -2133,3 +2135,5 @@ export const SEED_PTN_PROGRAMS = [
     estimatedCutoff: 616.0,
   }
 ];
+
+export const SEED_PTN_PROGRAMS: SeedPtnProgram[] = [...CORE_PTN_PROGRAMS, ...EXTRA_PTN_PROGRAMS];

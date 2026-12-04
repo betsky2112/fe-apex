@@ -18,7 +18,9 @@ import {
   Award,
   Zap,
   TrendingUp,
+  Compass,
 } from 'lucide-react';
+import { SUBTEST_LABELS, type TargetEvaluation } from '../server/engines/ptn';
 
 interface SubtestStat {
   score: number;
@@ -56,16 +58,10 @@ interface SessionHistoryItem {
   completedAt: string;
 }
 
-interface PrimaryTargetInfo {
-  universityName: string;
-  programName: string;
-  estimatedCutoff: number;
-}
-
 interface ProgressApiResponse {
   success: boolean;
   sessionHistory: SessionHistoryItem[];
-  primaryTarget: PrimaryTargetInfo | null;
+  primaryTarget: TargetEvaluation | null;
 }
 
 const SUBTEST_DEFINITIONS = [
@@ -114,7 +110,7 @@ export const CognitiveRadarView: React.FC = () => {
   >(null);
   const [completedCount, setCompletedCount] = useState<number>(0);
   const [sessionHistory, setSessionHistory] = useState<SessionHistoryItem[]>([]);
-  const [primaryTarget, setPrimaryTarget] = useState<PrimaryTargetInfo | null>(null);
+  const [primaryTarget, setPrimaryTarget] = useState<TargetEvaluation | null>(null);
 
   const fetchLiveRadar = useCallback(async () => {
     if (!user) return;
@@ -162,12 +158,21 @@ export const CognitiveRadarView: React.FC = () => {
       void fetchLiveRadar();
     };
 
+    const handleTargetUpdated = () => {
+      void fetchLiveRadar();
+    };
+
     window.addEventListener('apex_exam_completed', handleExamCompleted);
+    window.addEventListener('apex_target_updated', handleTargetUpdated);
     return () => {
       clearTimeout(timer);
       window.removeEventListener('apex_exam_completed', handleExamCompleted);
+      window.removeEventListener('apex_target_updated', handleTargetUpdated);
     };
   }, [user, fetchLiveRadar]);
+
+  const targetThreshold = primaryTarget?.strategy?.targetMasteryPercent ?? 75;
+  const prioritySubtestsSet = new Set(primaryTarget?.strategy?.prioritySubtests ?? []);
 
   const evaluatedSubtests = SUBTEST_DEFINITIONS.map((def) => {
     const stat = examResult?.subtestBreakdown?.[def.key];
@@ -181,7 +186,7 @@ export const CognitiveRadarView: React.FC = () => {
 
     let status: 'Mastered' | 'Developing' | 'Weak' | 'Unassessed' = 'Unassessed';
     if (mastery !== null) {
-      if (mastery >= 75) status = 'Mastered';
+      if (mastery >= targetThreshold) status = 'Mastered';
       else if (mastery < 50) status = 'Weak';
       else status = 'Developing';
     }
@@ -191,6 +196,7 @@ export const CognitiveRadarView: React.FC = () => {
       mastery,
       score: stat ? stat.score : null,
       status,
+      isPriority: prioritySubtestsSet.has(def.key),
     };
   });
 
@@ -213,6 +219,12 @@ export const CognitiveRadarView: React.FC = () => {
   const navigateToVault = () => {
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('apex_navigate_tab', { detail: 'vault' }));
+    }
+  };
+
+  const navigateToPtn = () => {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('apex_navigate_tab', { detail: 'ptn' }));
     }
   };
 
@@ -343,6 +355,127 @@ export const CognitiveRadarView: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* Panel Kesiapan Target PTN & Program Studi */}
+      {primaryTarget && (() => {
+        const readiness = primaryTarget.readiness;
+        const priorityKeys = primaryTarget.strategy.prioritySubtests;
+        const weakestPriority = [...priorityKeys].sort((a, b) => {
+          const mA = evaluatedSubtests.find((s) => s.key === a)?.mastery ?? -1;
+          const mB = evaluatedSubtests.find((s) => s.key === b)?.mastery ?? -1;
+          return mA - mB;
+        })[0];
+        const weakestShort = SUBTEST_LABELS[weakestPriority]?.short || weakestPriority;
+        const tierBadge =
+          readiness?.tier === 'SAFE'
+            ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+            : readiness?.tier === 'TARGET'
+            ? 'bg-indigo-100 text-indigo-800 border-indigo-300'
+            : 'bg-amber-100 text-amber-900 border-amber-300';
+
+        return (
+          <div className="bg-white rounded-2xl p-6 border border-cyan-200 shadow-sm space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <span className="text-[10px] font-bold uppercase tracking-wider text-cyan-700 block">
+                  Kesiapan Belajar terhadap Target PTN &amp; Program Studi
+                </span>
+                <h3 className="text-lg font-bold text-[#393E46] mt-0.5 flex items-center gap-2 flex-wrap">
+                  <Compass className="w-5 h-5 text-cyan-700 shrink-0" />
+                  <span>
+                    {primaryTarget.universityName} — {primaryTarget.programName}
+                  </span>
+                </h3>
+                <p className="text-xs text-[#7A8290] mt-0.5">
+                  {primaryTarget.facultyName} • {primaryTarget.category} • Strategi Klaster:{' '}
+                  <strong className="text-[#393E46]">{primaryTarget.strategy.clusterLabel}</strong>
+                </p>
+              </div>
+
+              {readiness ? (
+                <div className="flex items-center gap-3 px-4 py-2.5 rounded-xl bg-[#F7F7F7] border border-cyan-200 shrink-0">
+                  <div>
+                    <span className="text-[10px] text-[#7A8290] block">Peluang Lolos</span>
+                    <span className="font-mono text-xl font-extrabold text-cyan-800">
+                      {Math.round(readiness.passProbability * 100)}%
+                    </span>
+                  </div>
+                  <div className="h-8 w-px bg-[#929AAB]/30" />
+                  <div>
+                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${tierBadge}`}>
+                      {readiness.tier}
+                    </span>
+                    <div className="text-[11px] font-mono text-[#393E46] mt-1">
+                      Est. PG: <strong>{primaryTarget.estimatedCutoff}</strong> (
+                      <strong
+                        className={readiness.scoreDelta >= 0 ? 'text-emerald-700' : 'text-rose-700'}
+                      >
+                        {readiness.scoreDelta >= 0 ? `+${readiness.scoreDelta}` : readiness.scoreDelta}
+                      </strong>
+                      )
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="px-3.5 py-2 rounded-xl bg-[#F7F7F7] border border-[#929AAB]/30 text-xs font-mono text-[#393E46] shrink-0">
+                  Est. PG: <strong>{primaryTarget.estimatedCutoff} Poin</strong>
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-2">
+              <div className="text-xs font-semibold text-[#393E46]">
+                Subtes Kunci Prodi Ini (Ambang Target: ≥ {targetThreshold}%):
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                {priorityKeys.map((key) => {
+                  const sub = evaluatedSubtests.find((s) => s.key === key);
+                  const label = SUBTEST_LABELS[key]?.short || key;
+                  const mastery = sub?.mastery ?? null;
+                  const met = mastery !== null && mastery >= targetThreshold;
+                  return (
+                    <div
+                      key={key}
+                      className={`p-2.5 rounded-xl border text-xs flex items-center justify-between ${
+                        mastery === null
+                          ? 'bg-[#F7F7F7] border-[#929AAB]/30 text-[#7A8290]'
+                          : met
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                          : 'bg-rose-50 border-rose-200 text-rose-900'
+                      }`}
+                    >
+                      <span className="font-bold">{label}</span>
+                      <span className="font-mono font-bold">
+                        {mastery !== null ? `${mastery}%` : 'Belum Diuji'}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+              <p className="text-xs text-[#7A8290]">{primaryTarget.strategy.focusNote}</p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => startFocusedDrill(weakestPriority)}
+                className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer shadow-sm"
+              >
+                <Zap className="w-3.5 h-3.5 text-amber-300" />
+                <span>Drill Kilat 5 Soal {weakestShort} (Prioritas Prodi)</span>
+              </button>
+              <button
+                type="button"
+                onClick={navigateToPtn}
+                className="px-3.5 py-2 rounded-xl bg-[#F7F7F7] hover:bg-[#EEEEEE] border border-[#929AAB]/40 text-[#393E46] text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer"
+              >
+                <Compass className="w-3.5 h-3.5 text-cyan-700" />
+                <span>Ubah Target di Kompas PTN</span>
+              </button>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Grafik Progres Skor IRT (Riwayat Supabase) */}
       <div className="bg-white rounded-2xl p-6 border border-[#929AAB]/30 shadow-sm space-y-4">
@@ -685,11 +818,13 @@ export const CognitiveRadarView: React.FC = () => {
                 Radar Jaring Kognitif 7 Subtes (Spider Chart)
               </h3>
               <p className="text-[11px] text-[#7A8290]">
-                Evaluasi multidimensional IRT vs Ambang Batas Target PTN Klaster 1
+                {primaryTarget
+                  ? `Evaluasi multidimensional IRT vs Target ${primaryTarget.programName} (${targetThreshold}%)`
+                  : 'Evaluasi multidimensional IRT vs Ambang Batas Target PTN Klaster 1'}
               </p>
             </div>
             <span className="text-xs px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 font-bold">
-              Target: ≥ 75%
+              Target: ≥ {targetThreshold}%
             </span>
           </div>
 
@@ -705,7 +840,8 @@ export const CognitiveRadarView: React.FC = () => {
                 </linearGradient>
               </defs>
 
-              {[0.25, 0.5, 0.75, 1.0].map((level, lvlIdx) => {
+              {[0.25, 0.5, targetThreshold / 100, 1.0].map((level, lvlIdx) => {
+                const isTargetRing = lvlIdx === 2;
                 const ringPoints = evaluatedSubtests
                   .map((_, i) => {
                     const angle = -Math.PI / 2 + (i * 2 * Math.PI) / 7;
@@ -719,10 +855,10 @@ export const CognitiveRadarView: React.FC = () => {
                     key={lvlIdx}
                     points={ringPoints}
                     fill="none"
-                    stroke={level === 0.75 ? '#10B981' : '#94A3B8'}
-                    strokeWidth={level === 0.75 ? '1.5' : '1'}
-                    strokeDasharray={level === 0.75 ? '3 3' : undefined}
-                    opacity={level === 0.75 ? '0.9' : '0.45'}
+                    stroke={isTargetRing ? '#10B981' : '#94A3B8'}
+                    strokeWidth={isTargetRing ? '1.5' : '1'}
+                    strokeDasharray={isTargetRing ? '3 3' : undefined}
+                    opacity={isTargetRing ? '0.9' : '0.45'}
                   />
                 );
               })}
@@ -821,7 +957,11 @@ export const CognitiveRadarView: React.FC = () => {
               </div>
               <div className="flex items-center gap-1.5">
                 <span className="w-3 h-0.5 border-t border-dashed border-emerald-600" />
-                <span className="text-emerald-700">Target PTN Klaster 1 (75%)</span>
+                <span className="text-emerald-700">
+                  {primaryTarget
+                    ? `Target ${primaryTarget.programName} (${targetThreshold}%)`
+                    : 'Target PTN Klaster 1 (75%)'}
+                </span>
               </div>
             </div>
           </div>
@@ -830,9 +970,16 @@ export const CognitiveRadarView: React.FC = () => {
           <div className="space-y-3 pt-2">
             {evaluatedSubtests.map((sub) => (
               <div key={sub.key} className="space-y-1">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-medium text-[#393E46]">{sub.name}</span>
-                  <div className="flex items-center gap-2">
+                <div className="flex items-center justify-between text-xs gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+                    <span className="font-medium text-[#393E46]">{sub.name}</span>
+                    {sub.isPriority && (
+                      <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 shrink-0">
+                        Prioritas Prodi
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
                     <span
                       className={`text-[9px] font-bold px-2 py-0.5 rounded-full ${
                         sub.status === 'Mastered'
@@ -857,7 +1004,7 @@ export const CognitiveRadarView: React.FC = () => {
                     className={`h-full rounded-full transition-all duration-700 ${
                       sub.mastery === null
                         ? 'bg-[#CBD5E1]'
-                        : sub.mastery >= 75
+                        : sub.mastery >= targetThreshold
                         ? 'bg-gradient-to-r from-indigo-500 to-emerald-500'
                         : sub.mastery >= 50
                         ? 'bg-gradient-to-r from-indigo-500 to-cyan-500'
@@ -918,7 +1065,7 @@ export const CognitiveRadarView: React.FC = () => {
 
               <div
                 className={`p-3.5 rounded-xl border flex items-center justify-between ${
-                  hasCalibratedData && (weakestSubtest.mastery ?? 0) >= 75
+                  hasCalibratedData && (weakestSubtest.mastery ?? 0) >= targetThreshold
                     ? 'bg-indigo-50 border-indigo-300'
                     : 'bg-[#F7F7F7] border-[#929AAB]/30 opacity-75'
                 }`}
@@ -928,11 +1075,11 @@ export const CognitiveRadarView: React.FC = () => {
                     LEVEL 3: Pemodelan HOTS &amp; Optimasi Lanjut
                   </span>
                   <p className="text-[11px] text-[#7A8290]">
-                    Terbuka otomatis saat seluruh subtes mencapai ≥ 75%
+                    Terbuka otomatis saat seluruh subtes mencapai ≥ {targetThreshold}%
                   </p>
                 </div>
                 <span className="px-2 py-0.5 rounded text-[10px] bg-[#EEEEEE] text-[#393E46] font-semibold shrink-0">
-                  {hasCalibratedData && (weakestSubtest.mastery ?? 0) >= 75
+                  {hasCalibratedData && (weakestSubtest.mastery ?? 0) >= targetThreshold
                     ? 'Terbuka'
                     : 'Terkunci'}
                 </span>

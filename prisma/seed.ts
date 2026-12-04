@@ -1,8 +1,41 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { PrismaClient } from '@prisma/client';
 import bcrypt from 'bcryptjs';
 import { SEED_QUESTIONS, SEED_PTN_PROGRAMS } from '../src/server/seedData';
+import { normalizeDatabaseUrl } from '../src/server/dbUrl';
 
-const prisma = new PrismaClient();
+function loadLocalEnvFile(): void {
+  const envPath = path.resolve(process.cwd(), '.env');
+  if (!fs.existsSync(envPath)) return;
+
+  const content = fs.readFileSync(envPath, 'utf8');
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+
+    const eqIndex = line.indexOf('=');
+    if (eqIndex <= 0) continue;
+
+    const key = line.slice(0, eqIndex).trim();
+    if (!key || process.env[key] !== undefined) continue;
+
+    let value = line.slice(eqIndex + 1).trim();
+    if (
+      (value.startsWith('"') && value.endsWith('"') && value.length >= 2) ||
+      (value.startsWith("'") && value.endsWith("'") && value.length >= 2)
+    ) {
+      value = value.slice(1, -1);
+    }
+
+    process.env[key] = value;
+  }
+}
+
+loadLocalEnvFile();
+
+const seedUrl = process.env.DIRECT_URL || normalizeDatabaseUrl(process.env.DATABASE_URL);
+const prisma = new PrismaClient(seedUrl ? { datasourceUrl: seedUrl } : undefined);
 
 async function main() {
   console.log('🌱 Starting ApexSNBT Supabase Database Seeding...');
@@ -44,32 +77,38 @@ async function main() {
   }
   console.log(`📚 Seeded ${questionCount} Verified UTBK Questions across 7 Subtests.`);
 
-  // 2. Seed PTN Programs & Cutoffs
+  // 2. Seed PTN Programs & Cutoffs (batched in chunks of 10 for fast seeding)
   let ptnCount = 0;
-  for (const p of SEED_PTN_PROGRAMS) {
-    await prisma.pTNProgram.upsert({
-      where: { id: p.id },
-      update: {
-        universityName: p.universityName,
-        facultyName: p.facultyName,
-        programName: p.programName,
-        category: p.category,
-        quota: p.quota,
-        applicantCount: p.applicantCount,
-        estimatedCutoff: p.estimatedCutoff,
-      },
-      create: {
-        id: p.id,
-        universityName: p.universityName,
-        facultyName: p.facultyName,
-        programName: p.programName,
-        category: p.category,
-        quota: p.quota,
-        applicantCount: p.applicantCount,
-        estimatedCutoff: p.estimatedCutoff,
-      },
-    });
-    ptnCount++;
+  const chunkSize = 10;
+  for (let i = 0; i < SEED_PTN_PROGRAMS.length; i += chunkSize) {
+    const chunk = SEED_PTN_PROGRAMS.slice(i, i + chunkSize);
+    await Promise.all(
+      chunk.map((p) =>
+        prisma.pTNProgram.upsert({
+          where: { id: p.id },
+          update: {
+            universityName: p.universityName,
+            facultyName: p.facultyName,
+            programName: p.programName,
+            category: p.category,
+            quota: p.quota,
+            applicantCount: p.applicantCount,
+            estimatedCutoff: p.estimatedCutoff,
+          },
+          create: {
+            id: p.id,
+            universityName: p.universityName,
+            facultyName: p.facultyName,
+            programName: p.programName,
+            category: p.category,
+            quota: p.quota,
+            applicantCount: p.applicantCount,
+            estimatedCutoff: p.estimatedCutoff,
+          },
+        })
+      )
+    );
+    ptnCount += chunk.length;
   }
   console.log(`🏛️ Seeded ${ptnCount} PTN Programs with Quota & Historical Cutoffs.`);
 

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Compass,
   GraduationCap,
@@ -81,7 +81,8 @@ const RIASEC_QUESTIONS = [
 ];
 
 export const PtnCompassView: React.FC = () => {
-  const { user, openAuthModal, openUpgradeModal } = useAuth();
+  const { user, openAuthModal, openUpgradeModal, refreshSession } = useAuth();
+  const hasManualSelectionRef = useRef(false);
   const [programs, setPrograms] = useState<PTNProgram[]>([]);
   const [selectedProgramId, setSelectedProgramId] = useState<string>('');
   const [userScore, setUserScore] = useState<number>(685);
@@ -121,7 +122,11 @@ export const PtnCompassView: React.FC = () => {
       const data = await apiClient<{ success: boolean; targets: SavedPTNTarget[] }>(
         '/api/ptn/target'
       );
-      setSavedTargets(data.targets || []);
+      const targets = data.targets || [];
+      setSavedTargets(targets);
+      if (targets.length > 0 && !hasManualSelectionRef.current) {
+        setSelectedProgramId(targets[0].ptnProgramId);
+      }
     } catch {
       // Ignore if unauthenticated or offline
     }
@@ -271,6 +276,8 @@ export const PtnCompassView: React.FC = () => {
         }),
       });
       await fetchSavedTargets();
+      await refreshSession();
+      window.dispatchEvent(new Event('apex_target_updated'));
       setTargetFeedback({
         type: 'success',
         message: `Berhasil menyimpan Pilihan ${selectedPref}!`,
@@ -295,6 +302,8 @@ export const PtnCompassView: React.FC = () => {
         params: { ptnProgramId },
       });
       await fetchSavedTargets();
+      await refreshSession();
+      window.dispatchEvent(new Event('apex_target_updated'));
     } catch {
       // Ignore
     }
@@ -438,7 +447,10 @@ export const PtnCompassView: React.FC = () => {
                 </label>
                 <select
                   value={selectedProgram?.id || selectedProgramId}
-                  onChange={(e) => setSelectedProgramId(e.target.value)}
+                  onChange={(e) => {
+                    hasManualSelectionRef.current = true;
+                    setSelectedProgramId(e.target.value);
+                  }}
                   className="w-full bg-[#F7F7F7] border border-[#929AAB]/40 rounded-xl px-4 py-3 text-sm text-[#393E46] focus:outline-none focus:border-indigo-500 cursor-pointer"
                 >
                   {filteredPrograms.length > 0 ? (

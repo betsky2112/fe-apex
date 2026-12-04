@@ -3,6 +3,7 @@ import { prisma } from '@/server/db';
 import { requireAuth } from '@/server/auth';
 import { handleApiError } from '@/server/http';
 import { calculateLearnerLevel, calculateStudyStreak } from '@/server/engines/streak';
+import { buildTargetEvaluation } from '@/server/engines/ptn';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -63,19 +64,25 @@ export async function GET(request: NextRequest) {
       completedAt: (s.completedAt || s.startedAt).toISOString(),
     }));
 
+    const latestIrtScore =
+      completedSessions.length > 0
+        ? Math.round(completedSessions[completedSessions.length - 1].totalIrtScore ?? 550)
+        : null;
+
+    const primaryTarget = buildTargetEvaluation({
+      program: primaryTargetRow?.ptnProgram,
+      customUniversity: auth.user.targetUniversity,
+      customMajor: auth.user.targetMajor,
+      latestIrtScore,
+    });
+
     return NextResponse.json({
       success: true,
       streak,
       levelInfo,
       completedSessionsCount: completedSessions.length,
       sessionHistory,
-      primaryTarget: primaryTargetRow
-        ? {
-            universityName: primaryTargetRow.ptnProgram.universityName,
-            programName: primaryTargetRow.ptnProgram.programName,
-            estimatedCutoff: primaryTargetRow.ptnProgram.estimatedCutoff,
-          }
-        : null,
+      primaryTarget,
     });
   } catch (err) {
     return handleApiError(err);

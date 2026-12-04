@@ -1,9 +1,20 @@
 'use client';
 
 import React, { useState, useEffect, useCallback } from 'react';
-import { Flame, Calendar, Award, Edit3, Check } from 'lucide-react';
+import { Flame, Calendar, Award, Edit3, Check, Compass } from 'lucide-react';
 import { apiClient } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
+
+interface PrimaryTargetSummary {
+  universityName: string;
+  programName: string;
+  estimatedCutoff: number;
+  readiness: {
+    passProbability: number;
+    tier: 'SAFE' | 'TARGET' | 'AMBITIOUS';
+    scoreDelta: number;
+  } | null;
+}
 
 interface ProgressBarData {
   streak: {
@@ -20,6 +31,7 @@ interface ProgressBarData {
     nextLevelXp: number;
     progressPercent: number;
   };
+  primaryTarget?: PrimaryTargetSummary | null;
 }
 
 const DEFAULT_UTBK_DATE = '2027-04-21';
@@ -57,6 +69,7 @@ export const StudyMotivationBar: React.FC = () => {
         setProgress({
           streak: res.streak,
           levelInfo: res.levelInfo,
+          primaryTarget: res.primaryTarget ?? null,
         });
       }
     } catch {
@@ -74,11 +87,13 @@ export const StudyMotivationBar: React.FC = () => {
     };
     window.addEventListener('apex_exam_completed', handleRefresh);
     window.addEventListener('apex_vault_reviewed', handleRefresh);
+    window.addEventListener('apex_target_updated', handleRefresh);
 
     return () => {
       clearTimeout(timer);
       window.removeEventListener('apex_exam_completed', handleRefresh);
       window.removeEventListener('apex_vault_reviewed', handleRefresh);
+      window.removeEventListener('apex_target_updated', handleRefresh);
     };
   }, [fetchProgress]);
 
@@ -142,8 +157,26 @@ export const StudyMotivationBar: React.FC = () => {
           )}
         </div>
 
-        {/* 2. Level / XP + Countdown UTBK */}
-        <div className="flex items-center gap-3 flex-wrap">
+        {/* 2. Target PTN Badge + Level / XP + Countdown UTBK */}
+        <div className="flex items-center gap-2.5 flex-wrap">
+          {progress?.primaryTarget && (
+            <button
+              type="button"
+              onClick={() =>
+                window.dispatchEvent(new CustomEvent('apex_navigate_tab', { detail: 'ptn' }))
+              }
+              title="Klik untuk membuka atau mengubah Target PTN & Prodi di Kompas PTN"
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-cyan-50/80 hover:bg-cyan-100 border border-cyan-200 text-xs text-cyan-900 transition cursor-pointer"
+            >
+              <Compass className="w-3.5 h-3.5 text-cyan-700 shrink-0" />
+              <span className="font-semibold truncate max-w-[230px]">
+                Target: {progress.primaryTarget.universityName} • {progress.primaryTarget.programName}
+              </span>
+              <span className="font-mono text-[11px] font-bold text-cyan-800 shrink-0">
+                (PG {progress.primaryTarget.estimatedCutoff})
+              </span>
+            </button>
+          )}
           {progress && (
             <div className="flex items-center gap-2.5 px-3 py-1.5 rounded-xl bg-indigo-50/70 border border-indigo-200 text-xs">
               <Award className="w-4 h-4 text-indigo-600 shrink-0" />

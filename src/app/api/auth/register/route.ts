@@ -15,6 +15,7 @@ const registerSchema = z.object({
   password: z.string().min(6, 'Kata sandi minimal 6 karakter.'),
   targetUniversity: z.string().trim().optional(),
   targetMajor: z.string().trim().optional(),
+  targetProgramId: z.string().trim().optional(),
   adminSecretKey: z.string().optional(),
 });
 
@@ -54,8 +55,26 @@ export async function POST(request: NextRequest) {
     const tier = isAdmin ? ('B2B' as const) : ('FREE' as const);
     const passwordHash = await bcrypt.hash(body.password, 10);
 
-    const targetUniversity = body.targetUniversity || 'Universitas Indonesia';
-    const targetMajor = body.targetMajor || 'Ilmu Komputer';
+    let targetUniversity = body.targetUniversity || 'Universitas Indonesia';
+    let targetMajor = body.targetMajor || 'Ilmu Komputer';
+
+    const matchedProgram = body.targetProgramId
+      ? await prisma.pTNProgram.findUnique({
+          where: { id: body.targetProgramId },
+        })
+      : await prisma.pTNProgram.findFirst({
+          where: {
+            AND: [
+              { universityName: { contains: targetUniversity, mode: 'insensitive' } },
+              { programName: { contains: targetMajor, mode: 'insensitive' } },
+            ],
+          },
+        });
+
+    if (matchedProgram) {
+      targetUniversity = matchedProgram.universityName;
+      targetMajor = matchedProgram.programName;
+    }
 
     const createdUser = await prisma.user.create({
       data: {
@@ -76,17 +95,6 @@ export async function POST(request: NextRequest) {
         targetUniversity: true,
         targetMajor: true,
       },
-    });
-
-    // Wire initial PTN target preference if a matching program exists
-    const matchedProgram = await prisma.pTNProgram.findFirst({
-      where: {
-        AND: [
-          { universityName: { contains: targetUniversity, mode: 'insensitive' } },
-          { programName: { contains: targetMajor, mode: 'insensitive' } },
-        ],
-      },
-      select: { id: true },
     });
 
     if (matchedProgram) {

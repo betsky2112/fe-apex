@@ -1,8 +1,20 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { X, Lock, Mail, User, Sparkles, ArrowRight, ShieldCheck } from 'lucide-react';
+import { apiClient } from '../lib/api';
+import { X, Lock, Mail, User, Sparkles, ArrowRight, ShieldCheck, Search, GraduationCap } from 'lucide-react';
+
+interface CatalogPtnProgram {
+  id: string;
+  universityName: string;
+  facultyName: string;
+  programName: string;
+  category: string;
+  estimatedCutoff: number;
+}
+
+const CUSTOM_OPTION = '__CUSTOM__';
 
 export const AuthModal: React.FC = () => {
   const { isAuthModalOpen, closeAuthModal, login, register } = useAuth();
@@ -10,10 +22,88 @@ export const AuthModal: React.FC = () => {
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [targetUniv, setTargetUniv] = useState('Universitas Indonesia');
-  const [targetMajor, setTargetMajor] = useState('Ilmu Komputer');
+
+  const [catalogPrograms, setCatalogPrograms] = useState<CatalogPtnProgram[]>([]);
+  const [isLoadingCatalog, setIsLoadingCatalog] = useState(false);
+  const [ptnSearch, setPtnSearch] = useState('');
+  const [selectedUniv, setSelectedUniv] = useState('Universitas Indonesia');
+  const [customUniv, setCustomUniv] = useState('');
+  const [selectedProgramId, setSelectedProgramId] = useState('ptn-001');
+  const [customMajor, setCustomMajor] = useState('');
+
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
+
+  useEffect(() => {
+    if (!isAuthModalOpen || mode !== 'register' || catalogPrograms.length > 0) return;
+    let active = true;
+
+    const loadPrograms = async () => {
+      setIsLoadingCatalog(true);
+      try {
+        const res = await apiClient<{ success: boolean; programs: CatalogPtnProgram[] }>(
+          '/api/ptn/programs'
+        );
+        if (active && res.success && Array.isArray(res.programs)) {
+          setCatalogPrograms(res.programs);
+        }
+      } catch {
+        // Fallback smoothly to manual input if offline or DB unseeded
+      } finally {
+        if (active) {
+          setIsLoadingCatalog(false);
+        }
+      }
+    };
+
+    void loadPrograms();
+    return () => {
+      active = false;
+    };
+  }, [isAuthModalOpen, mode, catalogPrograms.length]);
+
+  const filteredCatalog = useMemo(() => {
+    const query = ptnSearch.trim().toLowerCase();
+    if (!query) return catalogPrograms;
+    return catalogPrograms.filter(
+      (p) =>
+        p.universityName.toLowerCase().includes(query) ||
+        p.programName.toLowerCase().includes(query) ||
+        p.facultyName.toLowerCase().includes(query)
+    );
+  }, [catalogPrograms, ptnSearch]);
+
+  const universityOptions = useMemo(() => {
+    const source = filteredCatalog.length > 0 ? filteredCatalog : catalogPrograms;
+    return Array.from(new Set(source.map((p) => p.universityName))).sort((a, b) =>
+      a.localeCompare(b, 'id')
+    );
+  }, [filteredCatalog, catalogPrograms]);
+
+  const isCustomUniv = selectedUniv === CUSTOM_OPTION || universityOptions.length === 0;
+  const effectiveUniv = isCustomUniv
+    ? CUSTOM_OPTION
+    : universityOptions.includes(selectedUniv)
+    ? selectedUniv
+    : universityOptions[0] || CUSTOM_OPTION;
+
+  const majorOptions = useMemo(() => {
+    if (effectiveUniv === CUSTOM_OPTION) return [];
+    const source = filteredCatalog.length > 0 ? filteredCatalog : catalogPrograms;
+    return source
+      .filter((p) => p.universityName === effectiveUniv)
+      .sort((a, b) => a.programName.localeCompare(b.programName, 'id'));
+  }, [effectiveUniv, filteredCatalog, catalogPrograms]);
+
+  const isCustomMajor =
+    effectiveUniv === CUSTOM_OPTION ||
+    selectedProgramId === CUSTOM_OPTION ||
+    majorOptions.length === 0;
+
+  const effectiveProgram = useMemo(() => {
+    if (isCustomMajor) return null;
+    return majorOptions.find((p) => p.id === selectedProgramId) || majorOptions[0] || null;
+  }, [isCustomMajor, majorOptions, selectedProgramId]);
 
   if (!isAuthModalOpen) return null;
 
@@ -34,7 +124,27 @@ export const AuthModal: React.FC = () => {
           setIsLoading(false);
           return;
         }
-        const res = await register(fullName, email, password, targetUniv, targetMajor);
+
+        const resolvedUniversity =
+          effectiveUniv === CUSTOM_OPTION ? customUniv.trim() : effectiveUniv;
+        const resolvedMajor = effectiveProgram
+          ? effectiveProgram.programName
+          : customMajor.trim();
+
+        if (!resolvedUniversity || !resolvedMajor) {
+          setErrorMsg('Mohon lengkapi Target PTN dan Target Program Studi.');
+          setIsLoading(false);
+          return;
+        }
+
+        const res = await register(
+          fullName,
+          email,
+          password,
+          resolvedUniversity,
+          resolvedMajor,
+          effectiveProgram?.id
+        );
         if (!res.success) {
           setErrorMsg(res.message || 'Registrasi gagal.');
         }
@@ -46,7 +156,7 @@ export const AuthModal: React.FC = () => {
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#393E46]/60 backdrop-blur-sm animate-in fade-in duration-200">
-      <div className="w-full max-w-md bg-[#EEEEEE] border border-[#929AAB]/35 rounded-3xl p-6 sm:p-8 shadow-2xl glow-primary relative">
+      <div className="w-full max-w-md max-h-[92vh] overflow-y-auto bg-[#EEEEEE] border border-[#929AAB]/35 rounded-3xl p-6 sm:p-8 shadow-2xl glow-primary relative">
         {/* Close Button */}
         <button
           onClick={closeAuthModal}
@@ -56,7 +166,7 @@ export const AuthModal: React.FC = () => {
         </button>
 
         {/* Brand Header */}
-        <div className="text-center mb-6">
+        <div className="text-center mb-5">
           <div className="w-12 h-12 rounded-2xl bg-[#393E46] p-[1px] mx-auto mb-3 shadow-md shadow-[#393E46]/20">
             <div className="w-full h-full bg-[#393E46] rounded-[15px] flex items-center justify-center">
               <Sparkles className="w-6 h-6 text-[#F7F7F7]" />
@@ -124,7 +234,7 @@ export const AuthModal: React.FC = () => {
                   required
                   placeholder="Nama Lengkap Anda"
                   value={fullName}
-                  onChange={e => setFullName(e.target.value)}
+                  onChange={(e) => setFullName(e.target.value)}
                   className="w-full bg-[#F7F7F7] border border-[#929AAB]/40 rounded-xl pl-10 pr-3.5 py-2.5 text-xs text-[#393E46] placeholder-[#929AAB] focus:outline-none focus:border-[#393E46] transition"
                 />
               </div>
@@ -142,7 +252,7 @@ export const AuthModal: React.FC = () => {
                 required
                 placeholder="nama@email.com"
                 value={email}
-                onChange={e => setEmail(e.target.value)}
+                onChange={(e) => setEmail(e.target.value)}
                 className="w-full bg-[#F7F7F7] border border-[#929AAB]/40 rounded-xl pl-10 pr-3.5 py-2.5 text-xs text-[#393E46] placeholder-[#929AAB] focus:outline-none focus:border-[#393E46] transition"
               />
             </div>
@@ -159,43 +269,126 @@ export const AuthModal: React.FC = () => {
                 required
                 placeholder="••••••••"
                 value={password}
-                onChange={e => setPassword(e.target.value)}
+                onChange={(e) => setPassword(e.target.value)}
                 className="w-full bg-[#F7F7F7] border border-[#929AAB]/40 rounded-xl pl-10 pr-3.5 py-2.5 text-xs text-[#393E46] placeholder-[#929AAB] focus:outline-none focus:border-[#393E46] transition"
               />
             </div>
           </div>
 
           {mode === 'register' && (
-            <div className="grid grid-cols-2 gap-2 pt-1">
-              <div>
-                <label className="block text-[10px] font-medium text-[#929AAB] mb-1">
-                  Target PTN
-                </label>
-                <select
-                  value={targetUniv}
-                  onChange={e => setTargetUniv(e.target.value)}
-                  className="w-full bg-[#F7F7F7] border border-[#929AAB]/40 rounded-xl px-2.5 py-2 text-[11px] text-[#393E46] focus:outline-none focus:border-[#393E46]"
-                >
-                  <option>Universitas Indonesia</option>
-                  <option>Institut Teknologi Bandung</option>
-                  <option>Universitas Gadjah Mada</option>
-                  <option>ITS Surabaya</option>
-                  <option>Universitas Padjadjaran</option>
-                  <option>Universitas Diponegoro</option>
-                </select>
+            <div className="pt-1 space-y-2.5 bg-[#F7F7F7]/80 border border-[#929AAB]/25 rounded-2xl p-3">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-semibold text-[#393E46] flex items-center gap-1.5">
+                  <GraduationCap className="w-3.5 h-3.5 text-indigo-600" />
+                  <span>Target PTN &amp; Program Studi</span>
+                </span>
+                <span className="text-[10px] text-[#7A8290]">
+                  {isLoadingCatalog
+                    ? 'Memuat katalog...'
+                    : `${universityOptions.length} PTN • ${catalogPrograms.length} Prodi`}
+                </span>
               </div>
-              <div>
-                <label className="block text-[10px] font-medium text-[#929AAB] mb-1">
-                  Target Program Studi
-                </label>
+
+              {catalogPrograms.length > 0 && (
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-[#929AAB] absolute left-2.5 top-2.5" />
+                  <input
+                    type="text"
+                    placeholder="Cari PTN atau prodi (mis. Kedokteran, UGM, Informatika)..."
+                    value={ptnSearch}
+                    onChange={(e) => setPtnSearch(e.target.value)}
+                    className="w-full bg-white border border-[#929AAB]/35 rounded-xl pl-8 pr-2.5 py-1.5 text-[11px] text-[#393E46] placeholder-[#929AAB] focus:outline-none focus:border-[#393E46]"
+                  />
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[10px] font-medium text-[#7A8290] mb-1">
+                    Target PTN
+                  </label>
+                  <select
+                    value={effectiveUniv}
+                    onChange={(e) => {
+                      const nextUniv = e.target.value;
+                      setSelectedUniv(nextUniv);
+                      if (nextUniv !== CUSTOM_OPTION) {
+                        const firstProg = catalogPrograms.find(
+                          (p) => p.universityName === nextUniv
+                        );
+                        setSelectedProgramId(firstProg ? firstProg.id : CUSTOM_OPTION);
+                      } else {
+                        setSelectedProgramId(CUSTOM_OPTION);
+                      }
+                    }}
+                    className="w-full bg-white border border-[#929AAB]/40 rounded-xl px-2.5 py-2 text-[11px] text-[#393E46] focus:outline-none focus:border-[#393E46]"
+                  >
+                    {universityOptions.map((univ) => (
+                      <option key={univ} value={univ}>
+                        {univ}
+                      </option>
+                    ))}
+                    <option value={CUSTOM_OPTION}>PTN Lainnya (Ketik Manual)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[10px] font-medium text-[#7A8290] mb-1">
+                    Target Program Studi
+                  </label>
+                  {effectiveUniv !== CUSTOM_OPTION && majorOptions.length > 0 ? (
+                    <select
+                      value={effectiveProgram ? effectiveProgram.id : CUSTOM_OPTION}
+                      onChange={(e) => setSelectedProgramId(e.target.value)}
+                      className="w-full bg-white border border-[#929AAB]/40 rounded-xl px-2.5 py-2 text-[11px] text-[#393E46] focus:outline-none focus:border-[#393E46]"
+                    >
+                      {majorOptions.map((prog) => (
+                        <option key={prog.id} value={prog.id}>
+                          {prog.programName} ({prog.category} • PG {prog.estimatedCutoff})
+                        </option>
+                      ))}
+                      <option value={CUSTOM_OPTION}>Program Studi Lainnya (Ketik Manual)</option>
+                    </select>
+                  ) : (
+                    <input
+                      type="text"
+                      placeholder="Mis. Ilmu Komputer / Kedokteran"
+                      value={customMajor}
+                      onChange={(e) => setCustomMajor(e.target.value)}
+                      className="w-full bg-white border border-[#929AAB]/40 rounded-xl px-2.5 py-2 text-[11px] text-[#393E46] placeholder-[#929AAB] focus:outline-none focus:border-[#393E46]"
+                    />
+                  )}
+                </div>
+              </div>
+
+              {effectiveUniv === CUSTOM_OPTION && (
                 <input
                   type="text"
-                  placeholder="Ilmu Komputer"
-                  value={targetMajor}
-                  onChange={e => setTargetMajor(e.target.value)}
-                  className="w-full bg-[#F7F7F7] border border-[#929AAB]/40 rounded-xl px-2.5 py-2 text-[11px] text-[#393E46] placeholder-[#929AAB] focus:outline-none focus:border-[#393E46]"
+                  placeholder="Ketik nama PTN impian Anda..."
+                  value={customUniv}
+                  onChange={(e) => setCustomUniv(e.target.value)}
+                  className="w-full bg-white border border-[#929AAB]/40 rounded-xl px-2.5 py-2 text-[11px] text-[#393E46] placeholder-[#929AAB] focus:outline-none focus:border-[#393E46]"
                 />
-              </div>
+              )}
+
+              {effectiveUniv !== CUSTOM_OPTION && selectedProgramId === CUSTOM_OPTION && (
+                <input
+                  type="text"
+                  placeholder="Ketik nama Program Studi incaran Anda..."
+                  value={customMajor}
+                  onChange={(e) => setCustomMajor(e.target.value)}
+                  className="w-full bg-white border border-[#929AAB]/40 rounded-xl px-2.5 py-2 text-[11px] text-[#393E46] placeholder-[#929AAB] focus:outline-none focus:border-[#393E46]"
+                />
+              )}
+
+              {effectiveProgram && (
+                <div className="px-2.5 py-1.5 rounded-xl bg-indigo-50 border border-indigo-200 text-[10px] text-indigo-800 flex flex-wrap items-center justify-between gap-1">
+                  <span className="font-medium truncate">{effectiveProgram.facultyName}</span>
+                  <span className="font-mono font-bold">
+                    {effectiveProgram.category} • Est. PG {effectiveProgram.estimatedCutoff}
+                  </span>
+                </div>
+              )}
             </div>
           )}
 

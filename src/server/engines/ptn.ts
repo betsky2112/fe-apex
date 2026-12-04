@@ -36,6 +36,208 @@ export interface RiasecResult {
   suggestedMajors: string[];
 }
 
+export const SUBTEST_LABELS: Record<string, { short: string; name: string }> = {
+  PENALARAN_UMUM: { short: 'KPU', name: 'Kemampuan Penalaran Umum' },
+  PENGETAHUAN_KUANTITATIF: { short: 'PK', name: 'Pengetahuan Kuantitatif' },
+  PENALARAN_MATEMATIKA: { short: 'PM', name: 'Penalaran Matematika' },
+  PEMAHAMAN_BACAAN_MENULIS: { short: 'PBM', name: 'Pemahaman Bacaan & Menulis' },
+  PENGETAHUAN_PEMAHAMAN_UMUM: { short: 'PPU', name: 'Pengetahuan & Pemahaman Umum' },
+  LITERASI_INDONESIA: { short: 'L.Indo', name: 'Literasi Bahasa Indonesia' },
+  LITERASI_INGGRIS: { short: 'L.Ing', name: 'Literasi Bahasa Inggris' },
+};
+
+export interface MajorStudyStrategy {
+  clusterLabel: string;
+  prioritySubtests: string[];
+  targetMasteryPercent: number;
+  focusNote: string;
+}
+
+export interface TargetEvaluation {
+  universityName: string;
+  facultyName: string;
+  programName: string;
+  category: string;
+  estimatedCutoff: number;
+  quota: number;
+  applicantCount: number;
+  isCatalogMatched: boolean;
+  strategy: MajorStudyStrategy;
+  readiness: PTNProbabilityOutput | null;
+}
+
+export interface TargetEvaluationInput {
+  program?: {
+    universityName: string;
+    facultyName: string;
+    programName: string;
+    category: string;
+    quota: number;
+    applicantCount: number;
+    estimatedCutoff: number;
+  } | null;
+  customUniversity?: string | null;
+  customMajor?: string | null;
+  latestIrtScore?: number | null;
+}
+
+/**
+ * Derives priority SNBT subtests and dynamic mastery target tailored to the student's target major.
+ */
+export function getMajorStudyStrategy(
+  programName: string,
+  category: string,
+  estimatedCutoff: number
+): MajorStudyStrategy {
+  const normalized = programName.toLowerCase();
+  const targetMasteryPercent = Math.min(
+    85,
+    Math.max(60, Math.round(((estimatedCutoff - 300) / 520) * 100))
+  );
+
+  if (/(kedokteran|dokter|farmasi|gizi|keperawatan|kesehatan|biologi)/.test(normalized)) {
+    return {
+      clusterLabel: 'Kesehatan & Sains Medis',
+      prioritySubtests: [
+        'PENALARAN_UMUM',
+        'LITERASI_INGGRIS',
+        'PENALARAN_MATEMATIKA',
+        'PENGETAHUAN_KUANTITATIF',
+      ],
+      targetMasteryPercent,
+      focusNote:
+        'Fokus pada penalaran analitis ilmiah, pemahaman literatur medis berbahasa Inggris, serta perhitungan dosis & statistik kesehatan.',
+    };
+  }
+
+  if (
+    /(komputer|informatika|sistem informasi|data|statistika|matematika|aktuaria|teknik|arsitektur|fisika|kimia|otomasi|manufaktur|pertambangan)/.test(
+      normalized
+    )
+  ) {
+    return {
+      clusterLabel: 'Teknik, Komputer & Sains Kuantitatif',
+      prioritySubtests: ['PENALARAN_MATEMATIKA', 'PENGETAHUAN_KUANTITATIF', 'PENALARAN_UMUM'],
+      targetMasteryPercent,
+      focusNote:
+        'Prioritaskan Penalaran Matematika dan Pengetahuan Kuantitatif (aljabar, optimasi, probabilitas) sebagai pendongkrak skor utama prodi ini.',
+    };
+  }
+
+  if (
+    /(ekonomi|manajemen|akuntansi|bisnis|keuangan|perbankan|administrasi|pariwisata|perhotelan)/.test(
+      normalized
+    )
+  ) {
+    return {
+      clusterLabel: 'Ekonomi, Bisnis & Manajemen',
+      prioritySubtests: [
+        'PENALARAN_MATEMATIKA',
+        'PENGETAHUAN_KUANTITATIF',
+        'PENALARAN_UMUM',
+        'LITERASI_INGGRIS',
+      ],
+      targetMasteryPercent,
+      focusNote:
+        'Asah pemodelan numerik ekonomi (PM & PK), penalaran logis bisnis (KPU), serta literasi bacaan global berbahasa Inggris.',
+    };
+  }
+
+  if (
+    /(hukum|psikologi|komunikasi|hubungan internasional|sastra|bahasa|pendidikan|politik|sosiologi|desain|dkv|pgsd)/.test(
+      normalized
+    )
+  ) {
+    return {
+      clusterLabel: 'Sosial, Hukum, Humaniora & Edukasi',
+      prioritySubtests: [
+        'LITERASI_INDONESIA',
+        'PEMAHAMAN_BACAAN_MENULIS',
+        'PENGETAHUAN_PEMAHAMAN_UMUM',
+        'LITERASI_INGGRIS',
+      ],
+      targetMasteryPercent,
+      focusNote:
+        'Kuatkan analisis argumen wacana panjang, sintaksis EYD V (PBM), semantik PPU, dan literasi kritis dwibahasa.',
+    };
+  }
+
+  if (category.toLowerCase() === 'soshum') {
+    return {
+      clusterLabel: 'Soshum Umum',
+      prioritySubtests: [
+        'LITERASI_INDONESIA',
+        'PEMAHAMAN_BACAAN_MENULIS',
+        'PENGETAHUAN_PEMAHAMAN_UMUM',
+      ],
+      targetMasteryPercent,
+      focusNote:
+        'Fokuskan latihan pada ketepatan sintaksis, evaluasi argumen bacaan, dan literasi teks kompleks.',
+    };
+  }
+
+  return {
+    clusterLabel: 'Saintek Umum',
+    prioritySubtests: ['PENALARAN_MATEMATIKA', 'PENGETAHUAN_KUANTITATIF', 'PENALARAN_UMUM'],
+    targetMasteryPercent,
+    focusNote:
+      'Perkuat fondasi penalaran logis dan pemodelan kuantitatif untuk memenuhi ambang batas klaster Saintek.',
+  };
+}
+
+/**
+ * Evaluates a student's chosen PTN & major against their latest IRT score and returns a study strategy.
+ */
+export function buildTargetEvaluation(
+  input: TargetEvaluationInput
+): TargetEvaluation | null {
+  const program = input.program;
+  const universityName = program?.universityName || input.customUniversity?.trim() || '';
+  const programName = program?.programName || input.customMajor?.trim() || '';
+
+  if (!universityName || !programName) {
+    return null;
+  }
+
+  const isCatalogMatched = Boolean(program);
+  const facultyName = program?.facultyName || 'Program Studi Pilihan';
+  const lowerMajor = programName.toLowerCase();
+  const inferredCategory =
+    program?.category ||
+    (/(hukum|psikologi|manajemen|ekonomi|akuntansi|komunikasi|hubungan internasional|sastra|bahasa|pendidikan|politik|sosiologi|desain|pariwisata|bisnis|administrasi)/.test(
+      lowerMajor
+    )
+      ? 'Soshum'
+      : 'Saintek');
+  const estimatedCutoff = program?.estimatedCutoff ?? 640;
+  const quota = program?.quota ?? 80;
+  const applicantCount = program?.applicantCount ?? 1500;
+
+  const strategy = getMajorStudyStrategy(programName, inferredCategory, estimatedCutoff);
+  const readiness =
+    typeof input.latestIrtScore === 'number' && Number.isFinite(input.latestIrtScore)
+      ? calculatePassProbability({
+          userAverageIrtScore: input.latestIrtScore,
+          estimatedCutoff,
+          quota,
+          applicantCount,
+        })
+      : null;
+
+  return {
+    universityName,
+    facultyName,
+    programName,
+    category: inferredCategory,
+    estimatedCutoff,
+    quota,
+    applicantCount,
+    isCatalogMatched,
+    strategy,
+    readiness,
+  };
+}
+
 /**
  * Calculates PTN Acceptance Probability using calibrated logistic sigmoid function:
  * P_pass = 1 / (1 + exp(-beta * (S_user - PG_target) * (1 / ln(K + 1))))
