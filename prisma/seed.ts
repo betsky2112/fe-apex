@@ -96,7 +96,7 @@ async function main() {
         create: {
           email: 'pejuang@apexsnbt.id',
           passwordHash: studentHash,
-          fullName: 'Adik Nathan Pejuang PTN',
+          fullName: 'Siswa Demo ApexSNBT',
           role: 'STUDENT',
           tier: 'FREE',
           targetUniversity: 'Universitas Indonesia',
@@ -118,7 +118,7 @@ async function main() {
         create: {
           email: 'admin@apexsnbt.id',
           passwordHash: adminHash,
-          fullName: 'Kakak Pembimbing / Admin Apex',
+          fullName: 'Administrator ApexSNBT',
           role: 'ADMIN',
           tier: 'B2B',
           targetUniversity: 'Institut Teknologi Bandung',

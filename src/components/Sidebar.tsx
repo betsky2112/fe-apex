@@ -300,7 +300,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   {isAdmin ? (
                     <div className="text-[10px] text-amber-700 font-semibold truncate flex items-center gap-1">
                       <ShieldCheck className="w-3 h-3 shrink-0 text-amber-600" />
-                      <span>Administrator (Kakak)</span>
+                      <span>Administrator / Mentor</span>
                     </div>
                   ) : (
                     <div className="text-[10px] text-[#7A8290] truncate flex items-center gap-1">

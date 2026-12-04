@@ -561,9 +561,14 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({ onEnterDashboa
                   ApexSNBT • CBT Engine & IRT Evaluator
                 </span>
               </div>
-              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-emerald-100 text-emerald-800 border border-emerald-300 flex items-center gap-1">
-                <Shield className="w-3 h-3" /> Anti-Cheat Lockdown Active
-              </span>
+              <div className="flex items-center gap-2">
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#EEEEEE] text-[#393E46] border border-[#929AAB]/30">
+                  Contoh Ilustrasi
+                </span>
+                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-emerald-100 text-emerald-800 border border-emerald-300 flex items-center gap-1">
+                  <Shield className="w-3 h-3" /> Anti-Cheat Lockdown Active
+                </span>
+              </div>
             </div>
 
             {/* Mock Content Grid */}
@@ -1042,15 +1047,23 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({ onEnterDashboa
               </div>
             </div>
 
-            <a
-              href="https://wa.me/6281234567890?text=Halo%20ApexSNBT,%20saya%20tertarik%20dengan%20kemitraan%20sekolah/bimbel"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="mt-8 w-full py-3.5 rounded-xl bg-[#393E46] hover:bg-[#25292E] text-white text-xs font-bold transition flex items-center justify-center gap-2 cursor-pointer shadow-md"
-            >
-              <span>Hubungi Kemitraan Sekolah</span>
-              <ExternalLink className="w-3.5 h-3.5" />
-            </a>
+            <div className="mt-8 space-y-2">
+              <a
+                href="https://wa.me/6287775560518?text=Halo%20ApexSNBT,%20saya%20tertarik%20dengan%20kemitraan%20sekolah/bimbel"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-full py-3.5 rounded-xl bg-[#393E46] hover:bg-[#25292E] text-white text-xs font-bold transition flex items-center justify-center gap-2 cursor-pointer shadow-md"
+              >
+                <span>Hubungi Kemitraan (WhatsApp)</span>
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+              <a
+                href="mailto:roberthussebastians@gmail.com?subject=Kemitraan%20Sekolah%20ApexSNBT"
+                className="w-full py-2.5 rounded-xl bg-[#EEEEEE] hover:bg-[#E0E0E0] border border-[#929AAB]/40 text-[#393E46] text-xs font-semibold transition flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <span>Email: roberthussebastians@gmail.com</span>
+              </a>
+            </div>
           </div>
         </div>
       </section>
