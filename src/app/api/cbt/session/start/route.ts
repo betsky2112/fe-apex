@@ -10,7 +10,7 @@ export const dynamic = 'force-dynamic';
 const startSessionSchema = z.object({
   durationSeconds: z.number().int().min(60).max(14400).default(1800),
   questionIds: z.array(z.string().min(1)).optional(),
-  examMode: z.enum(['sprint', 'full']).default('sprint'),
+  examMode: z.enum(['drill', 'sprint', 'full']).default('sprint'),
   packageCode: z.string().trim().min(1).max(64).optional(),
 });
 
@@ -39,7 +39,9 @@ export async function POST(request: NextRequest) {
         select: { id: true, subtest: true },
       });
 
-      if (body.examMode === 'sprint') {
+      if (body.examMode === 'drill') {
+        questionIds = dbQuestions.slice(0, 5).map((q) => q.id);
+      } else if (body.examMode === 'sprint') {
         const subMap = new Map<string, string[]>();
         for (const q of dbQuestions) {
           const arr = subMap.get(q.subtest) || [];

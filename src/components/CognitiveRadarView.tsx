@@ -17,6 +17,7 @@ import {
   Target,
   Award,
   Zap,
+  TrendingUp,
 } from 'lucide-react';
 
 interface SubtestStat {
@@ -42,6 +43,29 @@ interface RadarApiResponse {
   completedSessionsCount: number;
   radar: Record<string, { masteryPercentage: number | null; assessedCount: number }>;
   latestSession: StoredExamResult | null;
+}
+
+interface SessionHistoryItem {
+  sessionId: string;
+  packageCode: string;
+  examMode: string;
+  totalIrtScore: number;
+  theta: number;
+  accuracyPercentage: number;
+  totalQuestions: number;
+  completedAt: string;
+}
+
+interface PrimaryTargetInfo {
+  universityName: string;
+  programName: string;
+  estimatedCutoff: number;
+}
+
+interface ProgressApiResponse {
+  success: boolean;
+  sessionHistory: SessionHistoryItem[];
+  primaryTarget: PrimaryTargetInfo | null;
 }
 
 const SUBTEST_DEFINITIONS = [
@@ -89,17 +113,26 @@ export const CognitiveRadarView: React.FC = () => {
     Record<string, { masteryPercentage: number | null; assessedCount: number }> | null
   >(null);
   const [completedCount, setCompletedCount] = useState<number>(0);
+  const [sessionHistory, setSessionHistory] = useState<SessionHistoryItem[]>([]);
+  const [primaryTarget, setPrimaryTarget] = useState<PrimaryTargetInfo | null>(null);
 
   const fetchLiveRadar = useCallback(async () => {
     if (!user) return;
     try {
-      const res = await apiClient<RadarApiResponse>('/api/cbt/radar');
+      const [res, progressRes] = await Promise.all([
+        apiClient<RadarApiResponse>('/api/cbt/radar'),
+        apiClient<ProgressApiResponse>('/api/cbt/progress').catch(() => null),
+      ]);
       if (res.success && res.radar) {
         setLiveRadar(res.radar);
         setCompletedCount(res.completedSessionsCount ?? 0);
         if (res.latestSession) {
           setExamResult(res.latestSession);
         }
+      }
+      if (progressRes?.success) {
+        setSessionHistory(progressRes.sessionHistory || []);
+        setPrimaryTarget(progressRes.primaryTarget || null);
       }
     } catch {
       // Fallback to localStorage if offline
@@ -180,6 +213,14 @@ export const CognitiveRadarView: React.FC = () => {
   const navigateToVault = () => {
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('apex_navigate_tab', { detail: 'vault' }));
+    }
+  };
+
+  const startFocusedDrill = (subtestKey: string) => {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('apex_start_drill', { detail: { subtest: subtestKey } })
+      );
     }
   };
 
@@ -303,6 +344,193 @@ export const CognitiveRadarView: React.FC = () => {
         </div>
       )}
 
+      {/* Grafik Progres Skor IRT (Riwayat Supabase) */}
+      <div className="bg-white rounded-2xl p-6 border border-[#929AAB]/30 shadow-sm space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h3 className="font-bold text-base text-[#393E46] flex items-center gap-2">
+              <TrendingUp className="w-5 h-5 text-indigo-600" />
+              <span>Grafik Perkembangan Skor IRT</span>
+            </h3>
+            <p className="text-xs text-[#7A8290]">
+              Jejak skor aktual dari seluruh sesi Drill, Sprint, dan Simulasi Akbar Anda di Supabase
+            </p>
+          </div>
+          {sessionHistory.length >= 2 && (() => {
+            const firstScore = sessionHistory[0].totalIrtScore;
+            const latestScore = sessionHistory[sessionHistory.length - 1].totalIrtScore;
+            const delta = latestScore - firstScore;
+            return (
+              <span
+                className={`px-3 py-1 rounded-full text-xs font-bold font-mono border self-start sm:self-auto ${
+                  delta >= 0
+                    ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                    : 'bg-rose-50 text-rose-800 border-rose-300'
+                }`}
+              >
+                {delta >= 0 ? `+${delta}` : delta} Poin sejak sesi pertama
+              </span>
+            );
+          })()}
+        </div>
+
+        {sessionHistory.length === 0 ? (
+          <div className="p-6 rounded-xl bg-[#F7F7F7] border border-[#929AAB]/25 text-center text-xs text-[#7A8290]">
+            Belum ada riwayat sesi selesai. Selesaikan 1 Drill atau Sprint untuk melihat grafik progres skor IRT Anda.
+          </div>
+        ) : (
+          <div className="p-4 rounded-xl bg-[#F7F7F7] border border-[#929AAB]/25 overflow-x-auto">
+            {(() => {
+              const chartW = 640;
+              const chartH = 210;
+              const padL = 44;
+              const padR = 24;
+              const padT = 22;
+              const padB = 34;
+              const plotW = chartW - padL - padR;
+              const plotH = chartH - padT - padB;
+
+              const scores = sessionHistory.map((s) => s.totalIrtScore);
+              if (primaryTarget) scores.push(primaryTarget.estimatedCutoff);
+              const minVal = Math.max(200, Math.floor((Math.min(...scores) - 40) / 50) * 50);
+              const maxVal = Math.min(900, Math.ceil((Math.max(...scores) + 40) / 50) * 50);
+              const span = Math.max(100, maxVal - minVal);
+
+              const getX = (idx: number) =>
+                sessionHistory.length === 1
+                  ? padL + plotW / 2
+                  : padL + (idx / (sessionHistory.length - 1)) * plotW;
+              const getY = (val: number) =>
+                padT + plotH - ((val - minVal) / span) * plotH;
+
+              const polylinePoints = sessionHistory
+                .map((s, idx) => `${getX(idx).toFixed(1)},${getY(s.totalIrtScore).toFixed(1)}`)
+                .join(' ');
+              const areaPoints =
+                sessionHistory.length >= 2
+                  ? `${getX(0).toFixed(1)},${(padT + plotH).toFixed(1)} ${polylinePoints} ${getX(
+                      sessionHistory.length - 1
+                    ).toFixed(1)},${(padT + plotH).toFixed(1)}`
+                  : '';
+
+              return (
+                <svg viewBox={`0 0 ${chartW} ${chartH}`} className="w-full min-w-[440px] h-52">
+                  <defs>
+                    <linearGradient id="irtProgressFill" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor="#4F46E5" stopOpacity="0.25" />
+                      <stop offset="100%" stopColor="#4F46E5" stopOpacity="0.02" />
+                    </linearGradient>
+                  </defs>
+
+                  {[0, 0.5, 1].map((frac) => {
+                    const y = padT + frac * plotH;
+                    const labelVal = Math.round(maxVal - frac * span);
+                    return (
+                      <g key={frac}>
+                        <line
+                          x1={padL}
+                          y1={y}
+                          x2={chartW - padR}
+                          y2={y}
+                          stroke="#CBD5E1"
+                          strokeDasharray="3 3"
+                          strokeWidth="1"
+                        />
+                        <text
+                          x={padL - 8}
+                          y={y + 3}
+                          textAnchor="end"
+                          fontSize="10"
+                          fill="#64748B"
+                        >
+                          {labelVal}
+                        </text>
+                      </g>
+                    );
+                  })}
+
+                  {primaryTarget && (
+                    <g>
+                      <line
+                        x1={padL}
+                        y1={getY(primaryTarget.estimatedCutoff)}
+                        x2={chartW - padR}
+                        y2={getY(primaryTarget.estimatedCutoff)}
+                        stroke="#10B981"
+                        strokeDasharray="5 4"
+                        strokeWidth="1.5"
+                      />
+                      <text
+                        x={chartW - padR}
+                        y={getY(primaryTarget.estimatedCutoff) - 5}
+                        textAnchor="end"
+                        fontSize="10"
+                        fontWeight="bold"
+                        fill="#059669"
+                      >
+                        Target: {primaryTarget.programName} ({primaryTarget.estimatedCutoff})
+                      </text>
+                    </g>
+                  )}
+
+                  {areaPoints && <polygon points={areaPoints} fill="url(#irtProgressFill)" />}
+                  {sessionHistory.length >= 2 && (
+                    <polyline
+                      fill="none"
+                      stroke="#4F46E5"
+                      strokeWidth="2.5"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      points={polylinePoints}
+                    />
+                  )}
+
+                  {sessionHistory.map((item, idx) => {
+                    const cx = getX(idx);
+                    const cy = getY(item.totalIrtScore);
+                    const dateLabel = new Date(item.completedAt).toLocaleDateString('id-ID', {
+                      day: '2-digit',
+                      month: 'short',
+                    });
+                    return (
+                      <g key={item.sessionId}>
+                        <circle
+                          cx={cx}
+                          cy={cy}
+                          r="4.5"
+                          fill="#4F46E5"
+                          stroke="#FFFFFF"
+                          strokeWidth="2"
+                        />
+                        <text
+                          x={cx}
+                          y={cy - 9}
+                          textAnchor="middle"
+                          fontSize="10"
+                          fontWeight="bold"
+                          fill="#393E46"
+                        >
+                          {item.totalIrtScore}
+                        </text>
+                        <text
+                          x={cx}
+                          y={padT + plotH + 16}
+                          textAnchor="middle"
+                          fontSize="9.5"
+                          fill="#64748B"
+                        >
+                          #{idx + 1} ({dateLabel})
+                        </text>
+                      </g>
+                    );
+                  })}
+                </svg>
+              );
+            })()}
+          </div>
+        )}
+      </div>
+
       {/* Strategic Cognitive Remediation Blueprint */}
       {hasCalibratedData && (
         <div className="bg-white rounded-2xl p-6 border border-[#929AAB]/30 shadow-sm">
@@ -337,11 +565,11 @@ export const CognitiveRadarView: React.FC = () => {
               </div>
               <button
                 type="button"
-                onClick={navigateToCbt}
+                onClick={() => startFocusedDrill(weakestSubtest.key)}
                 className="mt-3 w-full py-2 px-3 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer shadow-sm"
               >
                 <Zap className="w-3.5 h-3.5 text-amber-300" />
-                <span>Latihan Drill Subtes Ini</span>
+                <span>Drill Kilat 5 Soal Subtes Ini</span>
               </button>
             </div>
 

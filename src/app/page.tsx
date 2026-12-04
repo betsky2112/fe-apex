@@ -13,6 +13,7 @@ import { AuthProvider, useAuth } from '../context/AuthContext';
 import { AuthModal } from '../components/AuthModal';
 import { UpgradeModal } from '../components/UpgradeModal';
 import { ExitConfirmModal } from '../components/ExitConfirmModal';
+import { StudyMotivationBar } from '../components/StudyMotivationBar';
 import { apiClient } from '../lib/api';
 import { Sparkles, Shield } from 'lucide-react';
 
@@ -29,6 +30,7 @@ function ApexApp() {
     return 'landing';
   });
   const [selectedTab, setSelectedTab] = useState<NavTab>('cbt');
+  const [pendingDrillSubtest, setPendingDrillSubtest] = useState<string | null>(null);
   const [serverOnline, setServerOnline] = useState<boolean>(false);
   const [isCollapsed, setIsCollapsed] = useState<boolean>(false);
   const [isMobileOpen, setIsMobileOpen] = useState<boolean>(false);
@@ -140,11 +142,21 @@ function ApexApp() {
         handleEnterDashboard();
       }
     };
+    const handleStartDrill = (e: Event) => {
+      const customEvent = e as CustomEvent<{ subtest?: string }>;
+      if (customEvent.detail?.subtest) {
+        setPendingDrillSubtest(customEvent.detail.subtest);
+        setSelectedTab('cbt');
+        handleEnterDashboard();
+      }
+    };
     window.addEventListener('apex_navigate_tab', handleTabNav);
+    window.addEventListener('apex_start_drill', handleStartDrill);
 
     return () => {
       clearInterval(interval);
       window.removeEventListener('apex_navigate_tab', handleTabNav);
+      window.removeEventListener('apex_start_drill', handleStartDrill);
     };
   }, [handleEnterDashboard]);
 
@@ -181,6 +193,8 @@ function ApexApp() {
           onRequestLogout={handleRequestLogout}
         />
 
+        <StudyMotivationBar />
+
         <main className="flex-1">
           {user?.role === 'ADMIN' ? (
             <AdminPortalView />
@@ -190,6 +204,8 @@ function ApexApp() {
                 <CbtExamView
                   isVisible={activeTab === 'cbt'}
                   onNavigateToVault={() => setSelectedTab('vault')}
+                  pendingDrillSubtest={pendingDrillSubtest}
+                  onClearPendingDrill={() => setPendingDrillSubtest(null)}
                 />
               </div>
               {activeTab === 'vault' && <ErrorVaultView />}

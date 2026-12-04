@@ -116,7 +116,7 @@ interface SavedSessionCache {
   userId: string;
   sessionId: string;
   packageCode: string;
-  examMode: 'sprint' | 'full';
+  examMode: 'drill' | 'sprint' | 'full';
   questions: Question[];
   currentIndex: number;
   answers: AnswerMap;
@@ -127,9 +127,21 @@ interface SavedSessionCache {
 
 const ACTIVE_CBT_STORAGE_KEY = 'apex_active_cbt_session';
 
+const DRILL_SUBTEST_OPTIONS = [
+  { key: 'PENALARAN_UMUM', label: 'Penalaran Umum (KPU)' },
+  { key: 'PENGETAHUAN_KUANTITATIF', label: 'Pengetahuan Kuantitatif (PK)' },
+  { key: 'PENALARAN_MATEMATIKA', label: 'Penalaran Matematika (PM)' },
+  { key: 'PEMAHAMAN_BACAAN_MENULIS', label: 'Pemahaman Bacaan & Menulis (PBM)' },
+  { key: 'PENGETAHUAN_PEMAHAMAN_UMUM', label: 'Pengetahuan & Pemahaman Umum (PPU)' },
+  { key: 'LITERASI_INDONESIA', label: 'Literasi Bahasa Indonesia' },
+  { key: 'LITERASI_INGGRIS', label: 'Literasi Bahasa Inggris' },
+] as const;
+
 export interface CbtExamViewProps {
   onNavigateToVault?: () => void;
   isVisible?: boolean;
+  pendingDrillSubtest?: string | null;
+  onClearPendingDrill?: () => void;
 }
 
 function countAnswered(answerMap: AnswerMap): number {
@@ -140,6 +152,8 @@ function countAnswered(answerMap: AnswerMap): number {
 export const CbtExamView: React.FC<CbtExamViewProps> = ({
   onNavigateToVault,
   isVisible = true,
+  pendingDrillSubtest = null,
+  onClearPendingDrill,
 }) => {
   const { user, openAuthModal, openUpgradeModal } = useAuth();
   const [examPhase, setExamPhase] = useState<'lobby' | 'in_progress' | 'submitted'>('lobby');
@@ -164,19 +178,24 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({
     useState<SocraticQuestionPayload | null>(null);
   const [antiCheatAlert, setAntiCheatAlert] = useState<string | null>(null);
   const [packageCode, setPackageCode] = useState<string>('PAKET-UTBK');
-  const [examMode, setExamMode] = useState<'sprint' | 'full'>('sprint');
+  const [examMode, setExamMode] = useState<'drill' | 'sprint' | 'full'>('sprint');
+  const [selectedDrillSubtest, setSelectedDrillSubtest] = useState<string>(
+    'PENGETAHUAN_KUANTITATIF'
+  );
 
   // Guardrail Modals & Persistence State
   const [showSubmitModal, setShowSubmitModal] = useState<boolean>(false);
   const [showExitToLobbyModal, setShowExitToLobbyModal] = useState<boolean>(false);
-  const [pendingFormatChange, setPendingFormatChange] = useState<'sprint' | 'full' | null>(null);
+  const [pendingFormatChange, setPendingFormatChange] = useState<
+    'drill' | 'sprint' | 'full' | null
+  >(null);
   const [resumeNotification, setResumeNotification] = useState<string | null>(null);
   const [savedSessionInfo, setSavedSessionInfo] = useState<{
     packageCode: string;
     answeredCount: number;
     totalCount: number;
     remainingSec: number;
-    examMode: 'sprint' | 'full';
+    examMode: 'drill' | 'sprint' | 'full';
   } | null>(null);
 
   const autoSubmitAttemptedRef = useRef(false);
@@ -187,9 +206,13 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({
 
   // 1. Fetch fresh randomized questions and start session
   const startNewSimulation = useCallback(
-    async (overrideMode?: 'sprint' | 'full') => {
+    async (overrideMode?: 'drill' | 'sprint' | 'full', drillSubtestOverride?: string) => {
       if (!user || isStarting) return;
       const activeMode = overrideMode || examMode;
+      const drillSubtest = drillSubtestOverride || selectedDrillSubtest;
+      if (drillSubtestOverride) {
+        setSelectedDrillSubtest(drillSubtestOverride);
+      }
       setStartError(null);
       setSubmitError(null);
       setIsStarting(true);
@@ -199,7 +222,10 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({
           shuffle: true,
           t: Date.now(),
         };
-        if (activeMode === 'sprint') {
+        if (activeMode === 'drill') {
+          params.subtest = drillSubtest;
+          params.limit = 5;
+        } else if (activeMode === 'sprint') {
           params.perSubtest = 2;
         }
 
@@ -214,8 +240,12 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({
           throw new Error('Bank soal belum tersedia di database.');
         }
 
-        const durationSeconds = activeMode === 'sprint' ? 30 * 60 : 195 * 60;
-        const resolvedPackageCode = qData.packageCode || 'PAKET-UTBK';
+        const durationSeconds =
+          activeMode === 'drill' ? 10 * 60 : activeMode === 'sprint' ? 30 * 60 : 195 * 60;
+        const resolvedPackageCode =
+          activeMode === 'drill'
+            ? `DRILL-${drillSubtest.slice(0, 4)}`
+            : qData.packageCode || 'PAKET-UTBK';
 
         const sData = await apiClient<{
           success: boolean;
@@ -270,8 +300,18 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({
         setIsStarting(false);
       }
     },
-    [user, examMode, isStarting, openUpgradeModal]
+    [user, examMode, selectedDrillSubtest, isStarting, openUpgradeModal]
   );
+
+  // Auto-launch 5-question drill when triggered from Cognitive Radar
+  useEffect(() => {
+    if (!pendingDrillSubtest || !user || isStarting) return;
+    const timer = setTimeout(() => {
+      onClearPendingDrill?.();
+      void startNewSimulation('drill', pendingDrillSubtest);
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [pendingDrillSubtest, user, isStarting, onClearPendingDrill, startNewSimulation]);
 
   // Inspect cached session on mount/user change
   useEffect(() => {
@@ -622,7 +662,7 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({
     });
   };
 
-  const requestFormatChange = (newMode: 'sprint' | 'full') => {
+  const requestFormatChange = (newMode: 'drill' | 'sprint' | 'full') => {
     if (newMode === examMode) return;
     if (newMode === 'full' && user && user.tier === 'FREE' && user.role !== 'ADMIN') {
       openUpgradeModal();
@@ -1371,7 +1411,9 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({
                 </div>
                 <h3 className="text-lg font-bold text-[#393E46]">
                   Lanjutkan{' '}
-                  {savedSessionInfo.examMode === 'sprint'
+                  {savedSessionInfo.examMode === 'drill'
+                    ? 'Drill Kilat 5 Soal'
+                    : savedSessionInfo.examMode === 'sprint'
                     ? 'Sprint Diagnostik'
                     : 'Simulasi Akbar'}{' '}
                   ({savedSessionInfo.packageCode})
@@ -1412,7 +1454,65 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({
           </div>
         )}
 
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          {/* Drill Kilat Card */}
+          <div className="group bg-white border border-[#929AAB]/30 hover:border-cyan-500 rounded-3xl p-6 sm:p-7 flex flex-col justify-between transition-all duration-200 shadow-sm hover:shadow-lg">
+            <div className="space-y-4">
+              <div className="flex items-center justify-between">
+                <div className="w-12 h-12 rounded-2xl bg-cyan-500/10 text-cyan-700 flex items-center justify-center border border-cyan-500/20">
+                  <Target className="w-6 h-6 text-cyan-700" />
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-cyan-100 text-cyan-800 border border-cyan-200 flex items-center gap-1">
+                    <Clock className="w-3 h-3" /> 10 Menit
+                  </span>
+                  <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
+                    Fokus
+                  </span>
+                </div>
+              </div>
+
+              <div>
+                <h3 className="text-lg font-bold text-[#393E46] group-hover:text-cyan-700 transition">
+                  Drill Kilat 5 Soal / Subtes
+                </h3>
+                <p className="text-xs text-[#7A8290] mt-1.5 leading-relaxed">
+                  Latihan singkat anti-jenuh untuk langsung menambal subtes terlemah Anda dalam 10 menit.
+                </p>
+              </div>
+
+              <div className="pt-2 border-t border-[#929AAB]/20 space-y-2">
+                <label className="block text-[11px] font-semibold text-[#393E46]">
+                  Pilih Subtes Target:
+                </label>
+                <select
+                  value={selectedDrillSubtest}
+                  onChange={(e) => setSelectedDrillSubtest(e.target.value)}
+                  className="w-full bg-[#F7F7F7] border border-[#929AAB]/40 rounded-xl px-3 py-2 text-xs font-medium text-[#393E46] focus:outline-none focus:border-cyan-600 cursor-pointer"
+                >
+                  {DRILL_SUBTEST_OPTIONS.map((opt) => (
+                    <option key={opt.key} value={opt.key}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="mt-6 pt-3">
+              <button
+                type="button"
+                disabled={isStarting}
+                onClick={() => void startNewSimulation('drill', selectedDrillSubtest)}
+                className="w-full py-3.5 px-4 rounded-2xl bg-cyan-700 hover:bg-cyan-800 disabled:opacity-50 text-white font-bold text-xs sm:text-sm transition shadow flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Target className="w-4 h-4" />
+                <span>{isStarting ? 'Menyiapkan...' : 'Mulai Drill 5 Soal'}</span>
+                <ArrowRight className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
           {/* Sprint Card */}
           <div className="group bg-white border border-[#929AAB]/30 hover:border-amber-400 rounded-3xl p-6 sm:p-8 flex flex-col justify-between transition-all duration-200 shadow-sm hover:shadow-lg">
             <div className="space-y-5">
@@ -1634,6 +1734,18 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({
         <div className="flex items-center gap-2 flex-wrap">
           <span className="text-xs text-[#7A8290] font-medium">Format Simulasi UTBK 2027:</span>
           <div className="inline-flex rounded-xl bg-[#EEEEEE] border border-[#929AAB]/30 p-1">
+            <button
+              type="button"
+              onClick={() => requestFormatChange('drill')}
+              className={`px-3 py-1 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer ${
+                examMode === 'drill'
+                  ? 'bg-[#393E46] text-white shadow'
+                  : 'text-[#393E46] hover:bg-white/60'
+              }`}
+            >
+              <Target className="w-3.5 h-3.5 text-cyan-500" />
+              <span>Drill Kilat (5 Soal)</span>
+            </button>
             <button
               type="button"
               onClick={() => requestFormatChange('sprint')}
@@ -1977,7 +2089,11 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({
                   </h3>
                   <span className="text-[11px] text-[#7A8290]">
                     {packageCode} •{' '}
-                    {examMode === 'sprint' ? 'Sprint Diagnostik 14 Soal' : 'Simulasi Akbar 54 Soal'}
+                    {examMode === 'drill'
+                      ? 'Drill Kilat 5 Soal'
+                      : examMode === 'sprint'
+                      ? 'Sprint Diagnostik 14 Soal'
+                      : 'Simulasi Akbar 54 Soal'}
                   </span>
                 </div>
               </div>

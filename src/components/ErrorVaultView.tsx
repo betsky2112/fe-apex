@@ -163,6 +163,10 @@ export const ErrorVaultView: React.FC = () => {
       };
       setLastReviewFeedback(labels[rating]);
 
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('apex_vault_reviewed'));
+      }
+
       setShowExplanation(false);
       setSelectedAttempt(null);
 

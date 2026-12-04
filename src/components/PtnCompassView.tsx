@@ -97,6 +97,7 @@ export const PtnCompassView: React.FC = () => {
   const [isSavingTarget, setIsSavingTarget] = useState(false);
 
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [universityFilter, setUniversityFilter] = useState<string>('ALL');
   const [categoryFilter, setCategoryFilter] = useState<'ALL' | 'SAINTEK' | 'SOSHUM'>('ALL');
 
   const [riasecRatings, setRiasecRatings] = useState<Record<string, number>>({
@@ -329,14 +330,18 @@ export const PtnCompassView: React.FC = () => {
     }
   };
 
+  const universities = Array.from(new Set(programs.map((p) => p.universityName))).sort();
+
   const filteredPrograms = programs.filter((p) => {
     const matchesSearch =
       p.universityName.toLowerCase().includes(searchQuery.toLowerCase()) ||
       p.programName.toLowerCase().includes(searchQuery.toLowerCase()) ||
       p.facultyName.toLowerCase().includes(searchQuery.toLowerCase());
+    const matchesUniversity =
+      universityFilter === 'ALL' || p.universityName === universityFilter;
     const matchesCategory =
       categoryFilter === 'ALL' || p.category.toUpperCase() === categoryFilter;
-    return matchesSearch && matchesCategory;
+    return matchesSearch && matchesUniversity && matchesCategory;
   });
 
   const selectedProgram =
@@ -382,18 +387,31 @@ export const PtnCompassView: React.FC = () => {
             </div>
 
             <div className="space-y-4 mb-6">
-              {/* Search & Filter Bar */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              {/* Search, University & Category Filter Bar */}
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
                 <div className="sm:col-span-2 relative">
                   <Search className="w-4 h-4 text-[#929AAB] absolute left-3.5 top-3" />
                   <input
                     type="text"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Cari universitas atau jurusan (misal: UI, Informatika, Kedokteran)..."
+                    placeholder="Cari jurusan atau PTN (misal: Informatika, Kedokteran, UI)..."
                     className="w-full bg-[#F7F7F7] border border-[#929AAB]/40 rounded-xl pl-10 pr-3.5 py-2.5 text-xs text-[#393E46] placeholder-[#929AAB] focus:outline-none focus:border-indigo-500 transition"
                   />
                 </div>
+
+                <select
+                  value={universityFilter}
+                  onChange={(e) => setUniversityFilter(e.target.value)}
+                  className="bg-[#F7F7F7] border border-[#929AAB]/40 rounded-xl px-3 py-2 text-xs font-medium text-[#393E46] focus:outline-none focus:border-indigo-500 cursor-pointer"
+                >
+                  <option value="ALL">Semua PTN ({universities.length})</option>
+                  {universities.map((u) => (
+                    <option key={u} value={u}>
+                      {u}
+                    </option>
+                  ))}
+                </select>
 
                 <div className="inline-flex rounded-xl bg-[#EEEEEE] border border-[#929AAB]/30 p-1">
                   {(['ALL', 'SAINTEK', 'SOSHUM'] as const).map((cat) => (
@@ -437,19 +455,24 @@ export const PtnCompassView: React.FC = () => {
 
               {/* Program Meta Chips */}
               {selectedProgram && (
-                <div className="grid grid-cols-3 gap-3 bg-[#EEEEEE] p-3.5 rounded-xl border border-[#929AAB]/25 text-xs">
-                  <div>
-                    <span className="text-[#7A8290] block">Daya Tampung</span>
-                    <strong className="text-[#393E46]">{selectedProgram.quota} Kursi</strong>
+                <div className="space-y-1.5">
+                  <div className="grid grid-cols-3 gap-3 bg-[#EEEEEE] p-3.5 rounded-xl border border-[#929AAB]/25 text-xs">
+                    <div>
+                      <span className="text-[#7A8290] block">Daya Tampung</span>
+                      <strong className="text-[#393E46]">{selectedProgram.quota} Kursi</strong>
+                    </div>
+                    <div>
+                      <span className="text-[#7A8290] block">Peminat</span>
+                      <strong className="text-[#393E46]">{selectedProgram.applicantCount} Siswa</strong>
+                    </div>
+                    <div>
+                      <span className="text-[#7A8290] block">Estimasi Cutoff</span>
+                      <strong className="text-indigo-700">{selectedProgram.estimatedCutoff} Poin</strong>
+                    </div>
                   </div>
-                  <div>
-                    <span className="text-[#7A8290] block">Peminat</span>
-                    <strong className="text-[#393E46]">{selectedProgram.applicantCount} Siswa</strong>
-                  </div>
-                  <div>
-                    <span className="text-[#7A8290] block">Passing Cutoff</span>
-                    <strong className="text-indigo-700">{selectedProgram.estimatedCutoff} Poin</strong>
-                  </div>
+                  <p className="text-[10px] text-[#7A8290] px-1">
+                    Estimasi cutoff dikalibrasi dari rasio keketatan daya tampung &amp; peminat resmi SNPMB.
+                  </p>
                 </div>
               )}
 
