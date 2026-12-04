@@ -3,15 +3,12 @@
 import React from 'react';
 import {
   Menu,
-  Sparkles,
   BookOpen,
   Target,
   BarChart3,
   ShieldCheck,
   Compass,
-  Activity,
   UserCheck,
-  Home,
   Zap,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
@@ -65,7 +62,6 @@ export const Navbar: React.FC<NavbarProps> = ({
   activeTab,
   serverOnline,
   onOpenMobileSidebar,
-  onGoToLanding,
   onRequestLogout,
 }) => {
   const { user, openAuthModal, openUpgradeModal } = useAuth();

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Clock,
   HelpCircle,
@@ -12,7 +12,6 @@ import {
   Send,
   AlertTriangle,
   CheckCircle2,
-  CheckCircle,
   RotateCcw,
   Zap,
   Lock,
@@ -27,14 +26,12 @@ import {
   Filter,
   Play,
   ArrowRight,
-  Compass,
-  Layers,
-  FileText,
   Trash2,
 } from 'lucide-react';
 import { MathRenderer } from './MathRenderer';
 import { SocraticModal } from './SocraticModal';
 import { useAuth } from '../context/AuthContext';
+import { apiClient, ApiError } from '../lib/api';
 
 export interface Question {
   id: string;
@@ -75,8 +72,13 @@ interface ExamSummary {
   totalItems: number;
   correctItems: number;
   accuracyPercentage: number;
-  subtestBreakdown: Record<string, { score: number; correct: number; total: number; accuracy: number }>;
+  subtestBreakdown: Record<
+    string,
+    { score: number; correct: number; total: number; accuracy: number }
+  >;
   vaultItemsEnqueued: number;
+  telemetryViolations?: number;
+  isLateSubmission?: boolean;
   metacognition?: {
     calibrationScore: number;
     calibrationLevel: 'EXCELLENT' | 'OVERCONFIDENT' | 'UNDERCONFIDENT' | 'DEVELOPING';
@@ -93,32 +95,73 @@ interface ExamSummary {
   };
 }
 
+interface SocraticQuestionPayload {
+  id: string;
+  subtest: string;
+  topic: string;
+  subtopic: string;
+  promptHtml: string;
+}
+
+type AnswerMap = Record<
+  string,
+  {
+    response: string;
+    timeSpentSec: number;
+    confidence?: 'HIGH' | 'MEDIUM' | 'LOW';
+  }
+>;
+
+interface SavedSessionCache {
+  userId: string;
+  sessionId: string;
+  packageCode: string;
+  examMode: 'sprint' | 'full';
+  questions: Question[];
+  currentIndex: number;
+  answers: AnswerMap;
+  doubtList: Record<string, boolean>;
+  secondsRemaining: number;
+  savedAt: number;
+}
+
 const ACTIVE_CBT_STORAGE_KEY = 'apex_active_cbt_session';
 
 export interface CbtExamViewProps {
   onNavigateToVault?: () => void;
+  isVisible?: boolean;
 }
 
-export const CbtExamView: React.FC<CbtExamViewProps> = ({ onNavigateToVault }) => {
+function countAnswered(answerMap: AnswerMap): number {
+  return Object.values(answerMap).filter((a) => Boolean(a?.response && a.response.trim() !== ''))
+    .length;
+}
+
+export const CbtExamView: React.FC<CbtExamViewProps> = ({
+  onNavigateToVault,
+  isVisible = true,
+}) => {
   const { user, openAuthModal, openUpgradeModal } = useAuth();
   const [examPhase, setExamPhase] = useState<'lobby' | 'in_progress' | 'submitted'>('lobby');
   const [questions, setQuestions] = useState<Question[]>([]);
   const [currentIndex, setCurrentIndex] = useState(0);
-  const [answers, setAnswers] = useState<Record<string, {
-    response: string;
-    timeSpentSec: number;
-    confidence?: 'HIGH' | 'MEDIUM' | 'LOW';
-  }>>({});
+  const [answers, setAnswers] = useState<AnswerMap>({});
   const [doubtList, setDoubtList] = useState<Record<string, boolean>>({});
   const [sessionId, setSessionId] = useState<string | null>(null);
-  const [secondsRemaining, setSecondsRemaining] = useState(195 * 60); // 195 minutes
+  const [secondsRemaining, setSecondsRemaining] = useState(30 * 60);
   const [isSocraticOpen, setIsSocraticOpen] = useState(false);
+  const [isStarting, setIsStarting] = useState(false);
+  const [startError, setStartError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [examResult, setExamResult] = useState<ExamSummary | null>(null);
   const [evaluatedQuestions, setEvaluatedQuestions] = useState<EvaluatedQuestion[]>([]);
   const [showPackageReview, setShowPackageReview] = useState(false);
-  const [selectedReviewFilter, setSelectedReviewFilter] = useState<'ALL' | 'WRONG' | 'CORRECT'>('ALL');
-  const [activeReviewQuestionForSocratic, setActiveReviewQuestionForSocratic] = useState<any | null>(null);
+  const [selectedReviewFilter, setSelectedReviewFilter] = useState<'ALL' | 'WRONG' | 'CORRECT'>(
+    'ALL'
+  );
+  const [activeReviewQuestionForSocratic, setActiveReviewQuestionForSocratic] =
+    useState<SocraticQuestionPayload | null>(null);
   const [antiCheatAlert, setAntiCheatAlert] = useState<string | null>(null);
   const [packageCode, setPackageCode] = useState<string>('PAKET-UTBK');
   const [examMode, setExamMode] = useState<'sprint' | 'full'>('sprint');
@@ -127,7 +170,6 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({ onNavigateToVault }) =
   const [showSubmitModal, setShowSubmitModal] = useState<boolean>(false);
   const [showExitToLobbyModal, setShowExitToLobbyModal] = useState<boolean>(false);
   const [pendingFormatChange, setPendingFormatChange] = useState<'sprint' | 'full' | null>(null);
-  const [hasResumedSession, setHasResumedSession] = useState<boolean>(false);
   const [resumeNotification, setResumeNotification] = useState<string | null>(null);
   const [savedSessionInfo, setSavedSessionInfo] = useState<{
     packageCode: string;
@@ -137,131 +179,184 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({ onNavigateToVault }) =
     examMode: 'sprint' | 'full';
   } | null>(null);
 
+  const autoSubmitAttemptedRef = useRef(false);
+  const answersRef = useRef<AnswerMap>({});
+  useEffect(() => {
+    answersRef.current = answers;
+  }, [answers]);
+
   // 1. Fetch fresh randomized questions and start session
-  const startNewSimulation = useCallback(async (overrideMode?: 'sprint' | 'full') => {
-    if (!user) return;
-    const activeMode = overrideMode || examMode;
-    setExamMode(activeMode);
-    setExamResult(null);
-    setEvaluatedQuestions([]);
-    setShowPackageReview(false);
-    setSelectedReviewFilter('ALL');
-    setActiveReviewQuestionForSocratic(null);
-    setAnswers({});
-    setDoubtList({});
-    setCurrentIndex(0);
-    setSecondsRemaining(activeMode === 'sprint' ? 30 * 60 : 195 * 60);
-    setHasResumedSession(false);
-    setResumeNotification(null);
-    setSavedSessionInfo(null);
-    try {
-      localStorage.removeItem(ACTIVE_CBT_STORAGE_KEY);
-    } catch {}
+  const startNewSimulation = useCallback(
+    async (overrideMode?: 'sprint' | 'full') => {
+      if (!user || isStarting) return;
+      const activeMode = overrideMode || examMode;
+      setStartError(null);
+      setSubmitError(null);
+      setIsStarting(true);
 
-    try {
-      // Fetch fresh, randomized question set from database
-      const url = activeMode === 'sprint'
-        ? `http://localhost:4000/api/cbt/questions?perSubtest=2&shuffle=true&t=${Date.now()}`
-        : `http://localhost:4000/api/cbt/questions?shuffle=true&t=${Date.now()}`;
-      const qRes = await fetch(url);
-      if (qRes.ok) {
-        const qData = await qRes.json();
+      try {
+        const params: Record<string, string | number | boolean> = {
+          shuffle: true,
+          t: Date.now(),
+        };
+        if (activeMode === 'sprint') {
+          params.perSubtest = 2;
+        }
+
+        const qData = await apiClient<{
+          success: boolean;
+          questions: Question[];
+          packageCode?: string;
+        }>('/api/cbt/questions', { params });
+
         const freshQuestions = qData.questions || [];
-        setQuestions(freshQuestions);
-        if (qData.packageCode) setPackageCode(qData.packageCode);
+        if (freshQuestions.length === 0) {
+          throw new Error('Bank soal belum tersedia di database.');
+        }
 
-        // Start session with the exact questions given to this student
-        const sRes = await fetch('http://localhost:4000/api/cbt/session/start', {
+        const durationSeconds = activeMode === 'sprint' ? 30 * 60 : 195 * 60;
+        const resolvedPackageCode = qData.packageCode || 'PAKET-UTBK';
+
+        const sData = await apiClient<{
+          success: boolean;
+          sessionId: string;
+          packageCode?: string;
+        }>('/api/cbt/session/start', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            userId: user.id,
-            durationSeconds: activeMode === 'sprint' ? 30 * 60 : 195 * 60,
-            questionIds: freshQuestions.map((q: any) => q.id),
+            durationSeconds,
+            examMode: activeMode,
+            packageCode: resolvedPackageCode,
+            questionIds: freshQuestions.map((q) => q.id),
           }),
         });
-        if (sRes.ok) {
-          const sData = await sRes.json();
-          setSessionId(sData.sessionId);
+
+        try {
+          localStorage.removeItem(ACTIVE_CBT_STORAGE_KEY);
+        } catch {
+          // Ignore storage error
         }
+
+        autoSubmitAttemptedRef.current = false;
+        setExamMode(activeMode);
+        setExamResult(null);
+        setEvaluatedQuestions([]);
+        setShowPackageReview(false);
+        setSelectedReviewFilter('ALL');
+        setActiveReviewQuestionForSocratic(null);
+        setAnswers({});
+        setDoubtList({});
+        setCurrentIndex(0);
+        setSecondsRemaining(durationSeconds);
+        setResumeNotification(null);
+        setSavedSessionInfo(null);
+        setQuestions(freshQuestions);
+        setPackageCode(sData.packageCode || resolvedPackageCode);
+        setSessionId(sData.sessionId);
+        setExamPhase('in_progress');
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 403 && user.tier === 'FREE') {
+          openUpgradeModal();
+        }
+        setStartError(
+          err instanceof ApiError
+            ? err.message
+            : err instanceof Error
+            ? err.message
+            : 'Gagal memulai sesi simulasi CBT. Periksa koneksi Anda.'
+        );
+        setExamPhase('lobby');
+      } finally {
+        setIsStarting(false);
       }
-      setExamPhase('in_progress');
-    } catch (err) {
-      console.warn('Backend unavailable, running in local resilience mode.');
-      setExamPhase('in_progress');
-    }
-  }, [user, examMode]);
+    },
+    [user, examMode, isStarting, openUpgradeModal]
+  );
 
-  // Initial load: Inspect if an active cached session exists (do NOT auto-start without student intent)
+  // Inspect cached session on mount/user change
   useEffect(() => {
-    if (!user) return;
+    const timer = setTimeout(() => {
+      if (!user) {
+        setSavedSessionInfo(null);
+        return;
+      }
 
-    try {
-      const rawSaved = localStorage.getItem(ACTIVE_CBT_STORAGE_KEY);
-      if (rawSaved) {
-        const saved = JSON.parse(rawSaved);
-        if (saved.userId === user.id && saved.questions && saved.questions.length > 0) {
-          const elapsedSec = Math.floor((Date.now() - (saved.savedAt || Date.now())) / 1000);
-          const adjustedRemaining = Math.max(0, (saved.secondsRemaining || 0) - elapsedSec);
+      try {
+        const rawSaved = localStorage.getItem(ACTIVE_CBT_STORAGE_KEY);
+        if (rawSaved) {
+          const saved = JSON.parse(rawSaved) as SavedSessionCache;
+          if (saved.userId === user.id && saved.questions && saved.questions.length > 0) {
+            const elapsedSec = Math.floor((Date.now() - (saved.savedAt || Date.now())) / 1000);
+            const adjustedRemaining = Math.max(0, (saved.secondsRemaining || 0) - elapsedSec);
 
-          if (adjustedRemaining > 10) {
-            setSavedSessionInfo({
-              packageCode: saved.packageCode || 'PAKET-UTBK',
-              answeredCount: Object.keys(saved.answers || {}).length,
-              totalCount: saved.questions.length,
-              remainingSec: adjustedRemaining,
-              examMode: saved.examMode || 'sprint',
-            });
-            return;
-          } else {
-            localStorage.removeItem(ACTIVE_CBT_STORAGE_KEY);
+            if (adjustedRemaining > 10) {
+              setSavedSessionInfo({
+                packageCode: saved.packageCode || 'PAKET-UTBK',
+                answeredCount: countAnswered(saved.answers || {}),
+                totalCount: saved.questions.length,
+                remainingSec: adjustedRemaining,
+                examMode: saved.examMode || 'sprint',
+              });
+              return;
+            } else {
+              localStorage.removeItem(ACTIVE_CBT_STORAGE_KEY);
+            }
           }
         }
+        setSavedSessionInfo(null);
+      } catch {
+        setSavedSessionInfo(null);
       }
-    } catch (e) {
-      console.warn('Gagal membaca cache sesi lokal', e);
-    }
+    }, 0);
+
+    return () => clearTimeout(timer);
   }, [user]);
 
-  // Restore previously saved session on student request
   const resumeSavedSession = () => {
     try {
       const rawSaved = localStorage.getItem(ACTIVE_CBT_STORAGE_KEY);
       if (rawSaved) {
-        const saved = JSON.parse(rawSaved);
+        const saved = JSON.parse(rawSaved) as SavedSessionCache;
         const elapsedSec = Math.floor((Date.now() - (saved.savedAt || Date.now())) / 1000);
         const adjustedRemaining = Math.max(0, (saved.secondsRemaining || 0) - elapsedSec);
+        const restoredAnswers = saved.answers || {};
 
+        autoSubmitAttemptedRef.current = false;
+        setSubmitError(null);
         setSessionId(saved.sessionId);
         setPackageCode(saved.packageCode || 'PAKET-UTBK');
         setExamMode(saved.examMode || 'sprint');
         setQuestions(saved.questions);
         setCurrentIndex(saved.currentIndex || 0);
-        setAnswers(saved.answers || {});
+        setAnswers(restoredAnswers);
         setDoubtList(saved.doubtList || {});
         setSecondsRemaining(adjustedRemaining);
-        setHasResumedSession(true);
-        setResumeNotification(`Sesi simulasi aktif berhasil dipulihkan (${saved.packageCode || 'Paket UTBK'} • ${Object.keys(saved.answers || {}).length} soal tersimpan).`);
+        setResumeNotification(
+          `Sesi simulasi aktif berhasil dipulihkan (${saved.packageCode || 'Paket UTBK'} • ${countAnswered(restoredAnswers)} soal terjawab).`
+        );
         setExamPhase('in_progress');
       }
-    } catch (e) {
-      console.warn('Gagal melanjutkan sesi', e);
+    } catch {
+      setStartError('Gagal memulihkan sesi lokal.');
     }
   };
 
   const discardSavedSession = () => {
     try {
       localStorage.removeItem(ACTIVE_CBT_STORAGE_KEY);
-    } catch {}
+    } catch {
+      // Ignore
+    }
     setSavedSessionInfo(null);
   };
 
-  // Real-time LocalStorage Auto-Save dengan Debouncing 5 Detik (Mencegah I/O thrashing)
   const flushStateToDisk = useCallback(() => {
-    if (!user || !sessionId || questions.length === 0 || examResult || examPhase !== 'in_progress') return;
+    if (!user || !sessionId || questions.length === 0 || examResult || examPhase !== 'in_progress') {
+      return;
+    }
 
     try {
-      const stateToCache = {
+      const stateToCache: SavedSessionCache = {
         userId: user.id,
         sessionId,
         packageCode,
@@ -275,27 +370,35 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({ onNavigateToVault }) =
       };
       localStorage.setItem(ACTIVE_CBT_STORAGE_KEY, JSON.stringify(stateToCache));
     } catch {
-      // Kuota storage aman
+      // Ignore storage quota errors
     }
-  }, [user, sessionId, packageCode, examMode, questions, currentIndex, answers, doubtList, secondsRemaining, examResult, examPhase]);
+  }, [
+    user,
+    sessionId,
+    packageCode,
+    examMode,
+    questions,
+    currentIndex,
+    answers,
+    doubtList,
+    secondsRemaining,
+    examResult,
+    examPhase,
+  ]);
 
-  // Debounce penulisan ke disk: Hanya tulis maksimal 1x per 5 detik saat siswa beraktivitas
+  // Debounced auto-save every 3s
   useEffect(() => {
     if (examResult || examPhase !== 'in_progress') return;
-
     const debounceTimer = setTimeout(() => {
       flushStateToDisk();
-    }, 5000);
-
+    }, 3000);
     return () => clearTimeout(debounceTimer);
   }, [answers, currentIndex, doubtList, flushStateToDisk, examResult, examPhase]);
 
-  // Event Listener: Paksa penulisan instan sebelum tab ditutup atau disembunyikan
   useEffect(() => {
     const handleImmediateFlush = () => {
       flushStateToDisk();
     };
-
     window.addEventListener('beforeunload', handleImmediateFlush);
     document.addEventListener('visibilitychange', handleImmediateFlush);
     return () => {
@@ -304,7 +407,6 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({ onNavigateToVault }) =
     };
   }, [flushStateToDisk]);
 
-  // Window beforeunload protection: prevent accidental tab closing during exam
   useEffect(() => {
     const handleBeforeUnload = (e: BeforeUnloadEvent) => {
       if (sessionId && !examResult && questions.length > 0 && examPhase === 'in_progress') {
@@ -312,17 +414,71 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({ onNavigateToVault }) =
         e.returnValue = 'Sesi ujian Anda sedang berjalan. Yakin ingin menutup halaman?';
         return e.returnValue;
       }
+      return undefined;
     };
     window.addEventListener('beforeunload', handleBeforeUnload);
     return () => window.removeEventListener('beforeunload', handleBeforeUnload);
   }, [sessionId, examResult, questions.length, examPhase]);
 
-  // 2. CBT Timer & Heartbeat (strictly active only when in_progress, berhenti mutlak di 0)
+  // 2. Irreversible Submission Executor (declared BEFORE auto-submit effect)
+  const executeSubmitExam = useCallback(async () => {
+    if (!sessionId || isSubmitting) return;
+    setIsSubmitting(true);
+    setSubmitError(null);
+    setShowSubmitModal(false);
+
+    try {
+      const data = await apiClient<{
+        success: boolean;
+        summary: ExamSummary;
+        evaluatedQuestions?: EvaluatedQuestion[];
+      }>('/api/cbt/session/submit', {
+        method: 'POST',
+        body: JSON.stringify({
+          sessionId,
+          answers: answersRef.current,
+        }),
+      });
+
+      setExamResult(data.summary);
+      if (data.evaluatedQuestions && data.evaluatedQuestions.length > 0) {
+        setEvaluatedQuestions(data.evaluatedQuestions);
+      }
+      setExamPhase('submitted');
+
+      try {
+        localStorage.removeItem(ACTIVE_CBT_STORAGE_KEY);
+      } catch {
+        // Ignore
+      }
+
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('apex_last_exam_result', JSON.stringify(data.summary));
+        if (data.evaluatedQuestions) {
+          localStorage.setItem(
+            'apex_last_evaluated_questions',
+            JSON.stringify(data.evaluatedQuestions)
+          );
+        }
+        window.dispatchEvent(new CustomEvent('apex_exam_completed', { detail: data.summary }));
+      }
+    } catch (err) {
+      setSubmitError(
+        err instanceof ApiError
+          ? err.message
+          : 'Gagal mengirim jawaban ke server. Klik "Coba Kumpulkan Ulang".'
+      );
+    } finally {
+      setIsSubmitting(false);
+    }
+  }, [sessionId, isSubmitting]);
+
+  // 3. CBT Countdown Timer (paused when tab hidden to another dashboard view)
   useEffect(() => {
-    if (examResult || examPhase !== 'in_progress') return;
+    if (examResult || examPhase !== 'in_progress' || !isVisible) return;
 
     const timer = setInterval(() => {
-      setSecondsRemaining(prev => {
+      setSecondsRemaining((prev) => {
         if (prev <= 1) {
           clearInterval(timer);
           return 0;
@@ -332,33 +488,57 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({ onNavigateToVault }) =
     }, 1000);
 
     return () => clearInterval(timer);
-  }, [examResult, examPhase]);
+  }, [examResult, examPhase, isVisible]);
 
-  // 3. Strict Auto-Submit Watcher: Ketika detik tepat mencapai 0, langsung kunci UI dan kirimkan jawaban
+  // 4. Periodic 15-second Server Heartbeat Sync
+  useEffect(() => {
+    if (examResult || examPhase !== 'in_progress' || !sessionId || !isVisible) return;
+
+    const heartbeat = setInterval(() => {
+      void apiClient('/api/cbt/session/heartbeat', {
+        method: 'POST',
+        body: JSON.stringify({
+          sessionId,
+          answers: answersRef.current,
+          telemetryEvent: { eventType: 'HEARTBEAT_SYNC' },
+        }),
+      }).catch(() => {});
+    }, 15000);
+
+    return () => clearInterval(heartbeat);
+  }, [examResult, examPhase, sessionId, isVisible]);
+
+  // 5. Strict Auto-Submit Watcher (Single-shot guard prevents infinite retry loop)
   useEffect(() => {
     if (
       secondsRemaining === 0 &&
       examPhase === 'in_progress' &&
       !examResult &&
       !isSubmitting &&
-      sessionId
+      sessionId &&
+      !autoSubmitAttemptedRef.current
     ) {
-      executeSubmitExam();
+      autoSubmitAttemptedRef.current = true;
+      const timer = setTimeout(() => {
+        void executeSubmitExam();
+      }, 0);
+      return () => clearTimeout(timer);
     }
-  }, [secondsRemaining, examPhase, examResult, isSubmitting, sessionId]);
+  }, [secondsRemaining, examPhase, examResult, isSubmitting, sessionId, executeSubmitExam]);
 
-  // 3. Anti-Cheat Visibility Detection (PRD Section 4.1.C)
+  // 6. Anti-Cheat Visibility Detection
   useEffect(() => {
     const handleVisibilityChange = () => {
-      if (document.hidden && !examResult && examPhase === 'in_progress') {
-        setAntiCheatAlert('Peringatan Integritas: Anda terdeteksi berpindah tab! Event dicatat di audit log ujian.');
-        // Log telemetry to backend
+      if (document.hidden && !examResult && examPhase === 'in_progress' && isVisible) {
+        setAntiCheatAlert(
+          'Peringatan Integritas: Anda terdeteksi berpindah tab! Event dicatat di audit log ujian.'
+        );
         if (sessionId) {
-          fetch('http://localhost:4000/api/cbt/session/heartbeat', {
+          void apiClient('/api/cbt/session/heartbeat', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               sessionId,
+              answers: answersRef.current,
               telemetryEvent: { eventType: 'TAB_SWITCH' },
             }),
           }).catch(() => {});
@@ -368,15 +548,15 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({ onNavigateToVault }) =
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
-  }, [sessionId, examResult, examPhase]);
+  }, [sessionId, examResult, examPhase, isVisible]);
 
   const currentQ = questions[currentIndex];
 
   // Real-time per-question pacing tracking
   useEffect(() => {
-    if (examResult || !currentQ || examPhase !== 'in_progress') return;
+    if (examResult || !currentQ || examPhase !== 'in_progress' || !isVisible) return;
     const interval = setInterval(() => {
-      setAnswers(prev => {
+      setAnswers((prev) => {
         const existing = prev[currentQ.id];
         return {
           ...prev,
@@ -389,11 +569,11 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({ onNavigateToVault }) =
       });
     }, 1000);
     return () => clearInterval(interval);
-  }, [currentQ?.id, examResult, examPhase]);
+  }, [currentQ, examResult, examPhase, isVisible]);
 
   const handleSelectOption = (optionId: string) => {
     if (!currentQ) return;
-    setAnswers(prev => ({
+    setAnswers((prev) => ({
       ...prev,
       [currentQ.id]: {
         response: optionId,
@@ -403,11 +583,9 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({ onNavigateToVault }) =
     }));
   };
 
-  // Unified Confidence and Doubt UX:
-  // LOW confidence automatically marks doubt, HIGH/MEDIUM untoggles doubt
   const handleSetConfidence = (level: 'HIGH' | 'MEDIUM' | 'LOW') => {
     if (!currentQ) return;
-    setAnswers(prev => ({
+    setAnswers((prev) => ({
       ...prev,
       [currentQ.id]: {
         response: prev[currentQ.id]?.response || '',
@@ -415,7 +593,7 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({ onNavigateToVault }) =
         confidence: level,
       },
     }));
-    setDoubtList(prev => ({
+    setDoubtList((prev) => ({
       ...prev,
       [currentQ.id]: level === 'LOW',
     }));
@@ -424,116 +602,71 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({ onNavigateToVault }) =
   const toggleDoubt = () => {
     if (!currentQ) return;
     const nextDoubt = !doubtList[currentQ.id];
-    setDoubtList(prev => ({
+    setDoubtList((prev) => ({
       ...prev,
       [currentQ.id]: nextDoubt,
     }));
-    setAnswers(prev => {
+    setAnswers((prev) => {
       const existing = prev[currentQ.id] || { response: '', timeSpentSec: 0 };
       return {
         ...prev,
         [currentQ.id]: {
           ...existing,
-          confidence: nextDoubt ? 'LOW' : (existing.confidence === 'LOW' ? 'MEDIUM' : (existing.confidence || 'MEDIUM')),
+          confidence: nextDoubt
+            ? 'LOW'
+            : existing.confidence === 'LOW'
+            ? 'MEDIUM'
+            : existing.confidence || 'MEDIUM',
         },
       };
     });
   };
 
-  // Safe format switch request: prompt if student already started answering or check Pro tier
   const requestFormatChange = (newMode: 'sprint' | 'full') => {
     if (newMode === examMode) return;
-    if (newMode === 'full' && user && user.tier === 'FREE') {
+    if (newMode === 'full' && user && user.tier === 'FREE' && user.role !== 'ADMIN') {
       openUpgradeModal();
       return;
     }
-    const hasAnyAnswer = Object.values(answers).some(a => !!a.response);
+    const hasAnyAnswer = Object.values(answers).some((a) => !!a.response);
     if (hasAnyAnswer && !examResult) {
       setPendingFormatChange(newMode);
     } else {
       setExamMode(newMode);
-      startNewSimulation(newMode);
+      void startNewSimulation(newMode);
     }
   };
 
-  // Irreversible Submission Executor
-  const executeSubmitExam = async () => {
-    if (!sessionId || isSubmitting) return;
-    setIsSubmitting(true);
-    setShowSubmitModal(false);
-
-    try {
-      const res = await fetch('http://localhost:4000/api/cbt/session/submit', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          sessionId,
-          answers,
-        }),
-      });
-
-      if (res.ok) {
-        const data = await res.json();
-        setExamResult(data.summary);
-        if (data.evaluatedQuestions && data.evaluatedQuestions.length > 0) {
-          setEvaluatedQuestions(data.evaluatedQuestions);
-        }
-        try {
-          localStorage.removeItem(ACTIVE_CBT_STORAGE_KEY);
-        } catch {}
-        if (typeof window !== 'undefined') {
-          localStorage.setItem('apex_last_exam_result', JSON.stringify(data.summary));
-          if (data.evaluatedQuestions) {
-            localStorage.setItem('apex_last_evaluated_questions', JSON.stringify(data.evaluatedQuestions));
-          }
-          window.dispatchEvent(new CustomEvent('apex_exam_completed', { detail: data.summary }));
-        }
-      }
-    } catch (err) {
-      alert('Gagal mengirim jawaban ke server backend.');
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
-
-  // Format timer HH:MM:SS
   const formatTime = (secs: number) => {
     const h = Math.floor(secs / 3600);
     const m = Math.floor((secs % 3600) / 60);
     const s = secs % 60;
-    return `${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+    return `${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}:${s
+      .toString()
+      .padStart(2, '0')}`;
   };
 
-  // If exam submitted, display Granular IRT Analytics Report with Full Package Review
-  if (examResult) {
-    const reviewQuestionsPool: EvaluatedQuestion[] = evaluatedQuestions.length > 0
-      ? evaluatedQuestions
-      : questions.map(q => {
-          const ans = answers[q.id];
-          const userResp = ans?.response || '';
-          const isCorrect = (q as any).correctAnswer ? userResp.trim().toUpperCase() === (q as any).correctAnswer.trim().toUpperCase() : false;
-          return {
-            id: q.id,
-            subtest: q.subtest,
-            topic: q.topic,
-            subtopic: q.subtopic,
-            questionType: q.questionType,
-            promptHtml: q.promptHtml,
-            options: q.options,
-            correctAnswer: (q as any).correctAnswer || 'A',
-            explanationHtml: (q as any).explanationHtml || 'Pembahasan tersedia di server backend.',
-            userResponse: userResp || null,
-            isCorrect,
-            timeSpentSec: ans?.timeSpentSec || 0,
-            confidence: ans?.confidence || 'MEDIUM',
-          };
-        });
+  const socraticTargetQuestion: SocraticQuestionPayload | null =
+    activeReviewQuestionForSocratic ||
+    (currentQ
+      ? {
+          id: currentQ.id,
+          subtest: currentQ.subtest,
+          topic: currentQ.topic,
+          subtopic: currentQ.subtopic,
+          promptHtml: currentQ.promptHtml,
+        }
+      : null);
 
-    const filteredReviewQuestions = reviewQuestionsPool.filter(q => {
+  // SUBMITTED VIEW
+  if (examResult) {
+    const reviewQuestionsPool: EvaluatedQuestion[] = evaluatedQuestions;
+    const filteredReviewQuestions = reviewQuestionsPool.filter((q) => {
       if (selectedReviewFilter === 'WRONG') return !q.isCorrect;
       if (selectedReviewFilter === 'CORRECT') return q.isCorrect;
       return true;
     });
+    const violationsCount = examResult.telemetryViolations ?? 0;
 
     return (
       <div className="max-w-5xl mx-auto py-8 px-4 sm:px-6">
@@ -546,8 +679,8 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({ onNavigateToVault }) =
               <h2 className="text-2xl sm:text-3xl font-bold text-[#393E46] mt-2">
                 Hasil Kalkulasi Skor IRT 3PL
               </h2>
-              <p className="text-sm text-[#929AAB]">
-                Skor terstandarisasi UTBK berbasis Item Response Theory & Maximum A Posteriori (MAP)
+              <p className="text-sm text-[#7A8290]">
+                Skor terstandarisasi UTBK berbasis Item Response Theory &amp; Maximum A Posteriori (MAP)
               </p>
             </div>
 
@@ -558,45 +691,57 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({ onNavigateToVault }) =
               <div className="text-4xl sm:text-5xl font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-indigo-600 via-blue-600 to-emerald-600 mt-1">
                 {examResult.totalIrtScore}
               </div>
-              <span className="text-[11px] text-[#929AAB]">
-                Skala Resmi [200 - 900]
-              </span>
+              <span className="text-[11px] text-[#7A8290]">Skala Resmi [200 - 900]</span>
             </div>
           </div>
 
-          {/* Stats Summary Grid */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 my-6">
             <div className="bg-white border border-[#929AAB]/30 rounded-xl p-3.5 shadow-sm">
-              <span className="text-xs text-[#929AAB]">Kemampuan Laten (θ)</span>
+              <span className="text-xs text-[#7A8290]">Kemampuan Laten (θ)</span>
               <div className="text-xl font-bold text-[#393E46] mt-0.5">
                 {examResult.theta > 0 ? `+${examResult.theta}` : examResult.theta}
               </div>
-              <span className="text-[10px] text-[#929AAB]">SE: ±{examResult.standardError}</span>
+              <span className="text-[10px] text-[#7A8290]">SE: ±{examResult.standardError}</span>
             </div>
             <div className="bg-white border border-[#929AAB]/30 rounded-xl p-3.5 shadow-sm">
-              <span className="text-xs text-[#929AAB]">Akurasi Soal</span>
+              <span className="text-xs text-[#7A8290]">Akurasi Soal</span>
               <div className="text-xl font-bold text-emerald-600 mt-0.5">
                 {examResult.accuracyPercentage}%
               </div>
-              <span className="text-[10px] text-[#929AAB]">
+              <span className="text-[10px] text-[#7A8290]">
                 {examResult.correctItems} dari {examResult.totalItems} benar
               </span>
             </div>
             <div className="bg-white border border-[#929AAB]/30 rounded-xl p-3.5 shadow-sm">
-              <span className="text-xs text-[#929AAB]">Masuk "Buku Dosa"</span>
+              <span className="text-xs text-[#7A8290]">Masuk &quot;Buku Dosa&quot;</span>
               <div className="text-xl font-bold text-amber-600 mt-0.5">
                 {examResult.vaultItemsEnqueued} Soal
               </div>
-              <span className="text-[10px] text-[#929AAB]">Dijadwalkan FSRS Day-1</span>
+              <span className="text-[10px] text-[#7A8290]">Dijadwalkan FSRS Day-1</span>
             </div>
             <div className="bg-white border border-[#929AAB]/30 rounded-xl p-3.5 shadow-sm">
-              <span className="text-xs text-[#929AAB]">Status Integritas</span>
-              <div className="text-xl font-bold text-indigo-600 mt-0.5">Terverifikasi</div>
-              <span className="text-[10px] text-[#929AAB]">Lockdown Sync Valid</span>
+              <span className="text-xs text-[#7A8290]">Status Integritas</span>
+              <div
+                className={`text-xl font-bold mt-0.5 ${
+                  violationsCount > 0 || examResult.isLateSubmission
+                    ? 'text-amber-600'
+                    : 'text-indigo-600'
+                }`}
+              >
+                {violationsCount > 0
+                  ? `${violationsCount} Peringatan`
+                  : examResult.isLateSubmission
+                  ? 'Terlambat'
+                  : 'Terverifikasi'}
+              </div>
+              <span className="text-[10px] text-[#7A8290]">
+                {violationsCount > 0
+                  ? 'Perpindahan tab tercatat'
+                  : 'Lockdown Sync Valid'}
+              </span>
             </div>
           </div>
 
-          {/* Breakdown per Subtes */}
           <h3 className="text-base font-semibold text-[#393E46] mb-3">
             Breakdown Penguasaan Kognitif per Subtes:
           </h3>
@@ -610,7 +755,7 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({ onNavigateToVault }) =
                   <h4 className="font-medium text-sm text-[#393E46]">
                     {subtest.replace(/_/g, ' ')}
                   </h4>
-                  <p className="text-xs text-[#929AAB]">
+                  <p className="text-xs text-[#7A8290]">
                     Benar {stat.correct}/{stat.total} butir • Akurasi {stat.accuracy}%
                   </p>
                 </div>
@@ -629,20 +774,19 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({ onNavigateToVault }) =
             ))}
           </div>
 
-          {/* Metacognitive & Pacing Deep Analytics */}
+          {/* Metacognition & Pacing */}
           <div className="mt-8 pt-6 border-t border-[#929AAB]/30 space-y-6">
             <div className="flex items-center gap-2.5">
               <Sparkles className="w-5 h-5 text-indigo-600" />
               <h3 className="text-lg font-bold text-[#393E46]">
-                Analisis Metakognisi & Manajemen Waktu (Calibration Engine)
+                Analisis Metakognisi &amp; Manajemen Waktu (Calibration Engine)
               </h3>
             </div>
 
-            {/* Metacognition Calibration Matrix */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className="bg-white border border-[#929AAB]/30 rounded-2xl p-4 shadow-sm">
                 <div className="flex items-center justify-between mb-3">
-                  <span className="text-xs font-semibold uppercase tracking-wider text-[#929AAB]">
+                  <span className="text-xs font-semibold uppercase tracking-wider text-[#7A8290]">
                     Indeks Kalibrasi Diri (Metacognition)
                   </span>
                   {examResult.metacognition?.calibrationLevel === 'EXCELLENT' && (
@@ -673,7 +817,7 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({ onNavigateToVault }) =
                     <span className="text-lg font-bold text-emerald-800">
                       {examResult.metacognition?.solidMasteryCount || 0} Soal
                     </span>
-                    <span className="text-[10px] text-emerald-600 block mt-0.5">Benar & Yakin</span>
+                    <span className="text-[10px] text-emerald-600 block mt-0.5">Benar &amp; Yakin</span>
                   </div>
 
                   <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl">
@@ -681,7 +825,9 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({ onNavigateToVault }) =
                     <span className="text-lg font-bold text-rose-800">
                       {examResult.metacognition?.fatalBlindspots.length || 0} Soal
                     </span>
-                    <span className="text-[10px] text-rose-600 block mt-0.5">Salah padahal Yakin!</span>
+                    <span className="text-[10px] text-rose-600 block mt-0.5">
+                      Salah padahal Yakin!
+                    </span>
                   </div>
 
                   <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl">
@@ -697,16 +843,17 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({ onNavigateToVault }) =
                     <span className="text-lg font-bold text-slate-800">
                       {examResult.metacognition?.recognizedGapsCount || 0} Soal
                     </span>
-                    <span className="text-[10px] text-slate-500 block mt-0.5">Salah & Sadar Ragu</span>
+                    <span className="text-[10px] text-slate-500 block mt-0.5">
+                      Salah &amp; Sadar Ragu
+                    </span>
                   </div>
                 </div>
               </div>
 
-              {/* Pacing Heatmap Card */}
               <div className="bg-white border border-[#929AAB]/30 rounded-2xl p-4 shadow-sm">
                 <div className="flex items-center justify-between mb-3">
-                  <span className="text-xs font-semibold uppercase tracking-wider text-[#929AAB]">
-                    Pacing & Ketahanan Mental
+                  <span className="text-xs font-semibold uppercase tracking-wider text-[#7A8290]">
+                    Pacing &amp; Ketahanan Mental
                   </span>
                   <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded bg-[#EEEEEE] text-[#393E46] border border-[#929AAB]/30">
                     Skor Pacing: {examResult.pacing?.pacingScore || 80}/100
@@ -718,44 +865,54 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({ onNavigateToVault }) =
                     <span className="text-[#393E46]">Rata-rata Durasi / Butir:</span>
                     <span className="font-mono font-bold text-indigo-700">
                       {examResult.pacing?.averageTimeSec || 0} detik
-                      <span className="text-[10px] font-normal text-[#929AAB] ml-1.5">(Target: &lt; 67s)</span>
+                      <span className="text-[10px] font-normal text-[#7A8290] ml-1.5">
+                        (Target: &lt; 67s)
+                      </span>
                     </span>
                   </div>
 
                   <div className="flex justify-between items-center p-2.5 bg-[#F7F7F7] rounded-xl border border-[#929AAB]/20">
                     <span className="text-[#393E46]">Rush Guesses (&lt; 15 detik):</span>
-                    <span className={`font-mono font-bold ${(examResult.pacing?.rushGuessesCount || 0) > 0 ? 'text-amber-600' : 'text-emerald-600'}`}>
+                    <span
+                      className={`font-mono font-bold ${
+                        (examResult.pacing?.rushGuessesCount || 0) > 0
+                          ? 'text-amber-600'
+                          : 'text-emerald-600'
+                      }`}
+                    >
                       {examResult.pacing?.rushGuessesCount || 0} butir
-                      <span className="text-[10px] font-normal text-[#929AAB] ml-1.5">
-                        {(examResult.pacing?.rushGuessesCount || 0) > 0 ? '(Terburu-buru)' : '(Optimal)'}
-                      </span>
                     </span>
                   </div>
 
                   <div className="flex justify-between items-center p-2.5 bg-[#F7F7F7] rounded-xl border border-[#929AAB]/20">
                     <span className="text-[#393E46]">Freeze / Terjebak (&gt; 90 detik):</span>
-                    <span className={`font-mono font-bold ${(examResult.pacing?.freezeQuestionsCount || 0) > 0 ? 'text-rose-600' : 'text-emerald-600'}`}>
+                    <span
+                      className={`font-mono font-bold ${
+                        (examResult.pacing?.freezeQuestionsCount || 0) > 0
+                          ? 'text-rose-600'
+                          : 'text-emerald-600'
+                      }`}
+                    >
                       {examResult.pacing?.freezeQuestionsCount || 0} butir
-                      <span className="text-[10px] font-normal text-[#929AAB] ml-1.5">
-                        {(examResult.pacing?.freezeQuestionsCount || 0) > 0 ? '(Sunk-cost)' : '(Disiplin)'}
-                      </span>
                     </span>
                   </div>
                 </div>
               </div>
             </div>
 
-            {/* Fatal Blindspot Alert Box */}
             {examResult.metacognition && examResult.metacognition.fatalBlindspots.length > 0 && (
               <div className="p-4 rounded-2xl bg-rose-50 border border-rose-300">
                 <div className="flex items-start gap-3">
                   <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
                   <div>
                     <h4 className="text-sm font-bold text-rose-800">
-                      🚨 Peringatan Fatal Blindspot Terdeteksi ({examResult.metacognition.fatalBlindspots.length} butir)
+                      🚨 Peringatan Fatal Blindspot Terdeteksi (
+                      {examResult.metacognition.fatalBlindspots.length} butir)
                     </h4>
                     <p className="text-xs text-rose-700 mt-1 leading-relaxed">
-                      Siswa menjawab <strong>salah</strong> padahal menandai keyakinan <strong>100% Yakin</strong>. Butir-butir ini otomatis masuk ke <strong>Buku Dosa FSRS dengan jadwal drill darurat (H+1)</strong> agar tidak terjadi lagi saat hari H ujian.
+                      Siswa menjawab <strong>salah</strong> padahal menandai keyakinan{' '}
+                      <strong>100% Yakin</strong>. Butir-butir ini otomatis masuk ke{' '}
+                      <strong>Buku Dosa FSRS dengan jadwal drill darurat (H+1)</strong>.
                     </p>
                     <div className="mt-3 flex flex-wrap gap-2">
                       {examResult.metacognition.fatalBlindspots.map((fb, idx) => (
@@ -773,7 +930,7 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({ onNavigateToVault }) =
             )}
           </div>
 
-          {/* Tinjau Pembahasan Lengkap Paket Ini */}
+          {/* Tinjau Pembahasan Lengkap */}
           <div className="mt-8 pt-6 border-t border-[#929AAB]/30">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5 rounded-2xl bg-white border border-[#929AAB]/40 shadow-sm">
               <div className="flex items-center gap-3">
@@ -789,15 +946,16 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({ onNavigateToVault }) =
                       {reviewQuestionsPool.length} Soal
                     </span>
                   </div>
-                  <p className="text-xs text-[#929AAB] mt-0.5">
-                    Kunci jawaban resmi, penalaran langkah demi langkah, dan rumus esensial untuk {packageCode}
+                  <p className="text-xs text-[#7A8290] mt-0.5">
+                    Kunci jawaban resmi, penalaran langkah demi langkah, dan diskusi AI Socratic
                   </p>
                 </div>
               </div>
 
               <button
+                type="button"
                 onClick={() => setShowPackageReview(!showPackageReview)}
-                className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-[#393E46] hover:bg-[#222831] text-white text-xs font-semibold flex items-center justify-center gap-2 transition shadow shrink-0"
+                className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-[#393E46] hover:bg-[#222831] text-white text-xs font-semibold flex items-center justify-center gap-2 transition shadow shrink-0 cursor-pointer"
               >
                 {showPackageReview ? (
                   <>
@@ -807,7 +965,7 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({ onNavigateToVault }) =
                 ) : (
                   <>
                     <Eye className="w-4 h-4 text-emerald-400" />
-                    <span>Buka Pembahasan Lengkap Paket Ini ({reviewQuestionsPool.length} Soal)</span>
+                    <span>Buka Pembahasan Lengkap ({reviewQuestionsPool.length} Soal)</span>
                     <ChevronDown className="w-4 h-4" />
                   </>
                 )}
@@ -816,16 +974,15 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({ onNavigateToVault }) =
 
             {showPackageReview && (
               <div className="mt-5 space-y-4">
-                {/* Filter & Question Navigator Bar */}
                 <div className="p-4 rounded-2xl bg-white border border-[#929AAB]/30 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-3">
-                  {/* Filter Tabs */}
                   <div className="flex items-center gap-2 text-xs flex-wrap">
                     <span className="font-semibold text-[#393E46] flex items-center gap-1">
-                      <Filter className="w-3.5 h-3.5 text-[#929AAB]" /> Filter:
+                      <Filter className="w-3.5 h-3.5 text-[#7A8290]" /> Filter:
                     </span>
                     <button
+                      type="button"
                       onClick={() => setSelectedReviewFilter('ALL')}
-                      className={`px-3 py-1.5 rounded-xl font-medium transition ${
+                      className={`px-3 py-1.5 rounded-xl font-medium transition cursor-pointer ${
                         selectedReviewFilter === 'ALL'
                           ? 'bg-[#393E46] text-white shadow-sm'
                           : 'bg-[#EEEEEE] text-[#393E46] hover:bg-[#E0E0E0]'
@@ -834,30 +991,31 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({ onNavigateToVault }) =
                       Semua ({reviewQuestionsPool.length})
                     </button>
                     <button
+                      type="button"
                       onClick={() => setSelectedReviewFilter('WRONG')}
-                      className={`px-3 py-1.5 rounded-xl font-medium transition flex items-center gap-1 ${
+                      className={`px-3 py-1.5 rounded-xl font-medium transition flex items-center gap-1 cursor-pointer ${
                         selectedReviewFilter === 'WRONG'
                           ? 'bg-rose-600 text-white shadow-sm'
                           : 'bg-rose-50 text-rose-700 hover:bg-rose-100 border border-rose-200'
                       }`}
                     >
-                      Salah / Dilewati ({reviewQuestionsPool.filter(q => !q.isCorrect).length})
+                      Salah / Dilewati ({reviewQuestionsPool.filter((q) => !q.isCorrect).length})
                     </button>
                     <button
+                      type="button"
                       onClick={() => setSelectedReviewFilter('CORRECT')}
-                      className={`px-3 py-1.5 rounded-xl font-medium transition flex items-center gap-1 ${
+                      className={`px-3 py-1.5 rounded-xl font-medium transition flex items-center gap-1 cursor-pointer ${
                         selectedReviewFilter === 'CORRECT'
                           ? 'bg-emerald-600 text-white shadow-sm'
                           : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200'
                       }`}
                     >
-                      Benar ({reviewQuestionsPool.filter(q => q.isCorrect).length})
+                      Benar ({reviewQuestionsPool.filter((q) => q.isCorrect).length})
                     </button>
                   </div>
 
-                  {/* Number Navigator Bar */}
                   <div className="flex items-center gap-1.5 flex-wrap">
-                    <span className="text-xs text-[#929AAB] font-medium mr-1">Nomor:</span>
+                    <span className="text-xs text-[#7A8290] font-medium mr-1">Nomor:</span>
                     {reviewQuestionsPool.map((q, idx) => {
                       const isMatch =
                         selectedReviewFilter === 'ALL' ||
@@ -874,7 +1032,6 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({ onNavigateToVault }) =
                               ? 'bg-emerald-100 text-emerald-800 border border-emerald-300 hover:bg-emerald-200'
                               : 'bg-rose-100 text-rose-800 border border-rose-300 hover:bg-rose-200'
                           }`}
-                          title={`Soal #${idx + 1}: ${q.isCorrect ? 'Benar' : 'Salah'}`}
                         >
                           {idx + 1}
                         </a>
@@ -883,17 +1040,15 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({ onNavigateToVault }) =
                   </div>
                 </div>
 
-                {/* Question Review Cards */}
                 <div className="space-y-4">
                   {filteredReviewQuestions.map((q) => {
-                    const originalIndex = reviewQuestionsPool.findIndex(orig => orig.id === q.id);
+                    const originalIndex = reviewQuestionsPool.findIndex((orig) => orig.id === q.id);
                     return (
                       <div
                         key={q.id}
                         id={`review-q-${q.id}`}
                         className="p-5 sm:p-6 rounded-2xl bg-white border border-[#929AAB]/30 shadow-sm scroll-mt-20"
                       >
-                        {/* Question Metadata Header */}
                         <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#929AAB]/20 mb-4">
                           <div className="flex items-center gap-2 flex-wrap">
                             <span className="px-2.5 py-1 rounded-lg bg-[#393E46] text-white text-xs font-mono font-bold">
@@ -902,7 +1057,7 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({ onNavigateToVault }) =
                             <span className="px-2.5 py-1 rounded-lg bg-[#EEEEEE] text-[#393E46] text-xs font-semibold border border-[#929AAB]/30">
                               {q.subtest.replace(/_/g, ' ')}
                             </span>
-                            <span className="text-xs text-[#929AAB]">
+                            <span className="text-xs text-[#7A8290]">
                               {q.topic} • {q.subtopic}
                             </span>
                           </div>
@@ -917,98 +1072,111 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({ onNavigateToVault }) =
                                 <AlertTriangle className="w-3.5 h-3.5" /> Salah / Dilewati
                               </span>
                             )}
-
                             {q.isFatalBlindspot && (
-                              <span className="px-2.5 py-1 rounded-lg text-xs font-bold bg-rose-600 text-white animate-pulse">
+                              <span className="px-2.5 py-1 rounded-lg text-xs font-bold bg-rose-600 text-white">
                                 🚨 Fatal Blindspot
                               </span>
                             )}
-
                             {q.isLuckyGuess && (
                               <span className="px-2.5 py-1 rounded-lg text-xs font-bold bg-amber-500 text-white">
                                 🟡 Lucky Guess
                               </span>
                             )}
-
-                            <span className="text-xs font-mono text-[#929AAB] bg-[#EEEEEE] px-2.5 py-1 rounded-lg border border-[#929AAB]/20">
+                            <span className="text-xs font-mono text-[#7A8290] bg-[#EEEEEE] px-2.5 py-1 rounded-lg border border-[#929AAB]/20">
                               ⏱ {q.timeSpentSec} detik
                             </span>
                           </div>
                         </div>
 
-                        {/* Question Prompt */}
                         <div className="mb-5 text-sm text-[#393E46] leading-relaxed">
                           <MathRenderer content={q.promptHtml} />
                         </div>
 
-                        {/* Options List */}
-                        <div className="space-y-2 mb-5">
-                          {q.options.map(opt => {
-                            const isUserChoice = q.userResponse === opt.id;
-                            const isCorrectChoice = q.correctAnswer === opt.id;
+                        {q.questionType === 'NUMERIC_INPUT' ? (
+                          <div className="mb-5 p-3.5 rounded-xl bg-[#F7F7F7] border border-[#929AAB]/30 text-xs space-y-1">
+                            <div>
+                              Jawaban Anda:{' '}
+                              <strong className={q.isCorrect ? 'text-emerald-700' : 'text-rose-700'}>
+                                {q.userResponse || '(Kosong)'}
+                              </strong>
+                            </div>
+                            <div>
+                              Kunci Jawaban:{' '}
+                              <strong className="text-emerald-700">{q.correctAnswer}</strong>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="space-y-2 mb-5">
+                            {q.options.map((opt) => {
+                              const isUserChoice = q.userResponse === opt.id;
+                              const isCorrectChoice = q.correctAnswer === opt.id;
 
-                            let optStyle = 'bg-[#F7F7F7] border-[#929AAB]/20 text-[#393E46]';
-                            let badge = null;
+                              let optStyle = 'bg-[#F7F7F7] border-[#929AAB]/20 text-[#393E46]';
+                              let badge = null;
 
-                            if (isCorrectChoice && isUserChoice) {
-                              optStyle = 'bg-emerald-50 border-emerald-500 text-emerald-900 ring-2 ring-emerald-400 font-semibold';
-                              badge = (
-                                <span className="px-2.5 py-1 rounded-md text-[10px] font-bold bg-emerald-200 text-emerald-800">
-                                  ✓ Jawaban Anda Benar (Kunci)
-                                </span>
-                              );
-                            } else if (isCorrectChoice && !isUserChoice) {
-                              optStyle = 'bg-emerald-50/80 border-emerald-500 text-emerald-900 ring-2 ring-emerald-300 font-medium';
-                              badge = (
-                                <span className="px-2.5 py-1 rounded-md text-[10px] font-bold bg-emerald-200 text-emerald-800">
-                                  Kunci Jawaban Resmi
-                                </span>
-                              );
-                            } else if (isUserChoice && !isCorrectChoice) {
-                              optStyle = 'bg-rose-50 border-rose-400 text-rose-900 ring-2 ring-rose-300';
-                              badge = (
-                                <span className="px-2.5 py-1 rounded-md text-[10px] font-bold bg-rose-200 text-rose-800">
-                                  ✗ Jawaban Anda (Salah)
-                                </span>
-                              );
-                            }
-
-                            return (
-                              <div
-                                key={opt.id}
-                                className={`p-3.5 rounded-xl border flex items-start justify-between gap-3 text-xs transition ${optStyle}`}
-                              >
-                                <div className="flex items-start gap-3">
-                                  <span
-                                    className={`w-6 h-6 rounded-lg flex items-center justify-center font-mono font-bold text-xs shrink-0 ${
-                                      isCorrectChoice
-                                        ? 'bg-emerald-600 text-white'
-                                        : isUserChoice
-                                        ? 'bg-rose-600 text-white'
-                                        : 'bg-[#EEEEEE] text-[#393E46]'
-                                    }`}
-                                  >
-                                    {opt.id}
+                              if (isCorrectChoice && isUserChoice) {
+                                optStyle =
+                                  'bg-emerald-50 border-emerald-500 text-emerald-900 ring-2 ring-emerald-400 font-semibold';
+                                badge = (
+                                  <span className="px-2.5 py-1 rounded-md text-[10px] font-bold bg-emerald-200 text-emerald-800">
+                                    ✓ Jawaban Anda Benar (Kunci)
                                   </span>
-                                  <div className="leading-relaxed mt-0.5">
-                                    <MathRenderer content={opt.text} />
-                                  </div>
-                                </div>
-                                {badge}
-                              </div>
-                            );
-                          })}
-                        </div>
+                                );
+                              } else if (isCorrectChoice) {
+                                optStyle =
+                                  'bg-emerald-50/80 border-emerald-500 text-emerald-900 ring-2 ring-emerald-300 font-medium';
+                                badge = (
+                                  <span className="px-2.5 py-1 rounded-md text-[10px] font-bold bg-emerald-200 text-emerald-800">
+                                    Kunci Jawaban Resmi
+                                  </span>
+                                );
+                              } else if (isUserChoice) {
+                                optStyle =
+                                  'bg-rose-50 border-rose-400 text-rose-900 ring-2 ring-rose-300';
+                                badge = (
+                                  <span className="px-2.5 py-1 rounded-md text-[10px] font-bold bg-rose-200 text-rose-800">
+                                    ✗ Jawaban Anda (Salah)
+                                  </span>
+                                );
+                              }
 
-                        {/* Explanation Box */}
+                              return (
+                                <div
+                                  key={opt.id}
+                                  className={`p-3.5 rounded-xl border flex items-start justify-between gap-3 text-xs transition ${optStyle}`}
+                                >
+                                  <div className="flex items-start gap-3">
+                                    <span
+                                      className={`w-6 h-6 rounded-lg flex items-center justify-center font-mono font-bold text-xs shrink-0 ${
+                                        isCorrectChoice
+                                          ? 'bg-emerald-600 text-white'
+                                          : isUserChoice
+                                          ? 'bg-rose-600 text-white'
+                                          : 'bg-[#EEEEEE] text-[#393E46]'
+                                      }`}
+                                    >
+                                      {opt.id}
+                                    </span>
+                                    <div className="leading-relaxed mt-0.5">
+                                      <MathRenderer content={opt.text} />
+                                    </div>
+                                  </div>
+                                  {badge}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+
                         <div className="p-4 sm:p-5 rounded-2xl bg-[#EEEEEE] border border-[#929AAB]/30">
                           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3 pb-2 border-b border-[#929AAB]/20">
                             <span className="text-xs font-bold text-[#393E46] flex items-center gap-1.5">
                               <Sparkles className="w-4 h-4 text-indigo-600" />
-                              <span>Pembahasan Langkah & Konsep Kunci:</span>
+                              <span>Pembahasan Langkah &amp; Konsep Kunci:</span>
                             </span>
 
                             <button
+                              type="button"
                               onClick={() => {
                                 setActiveReviewQuestionForSocratic({
                                   id: q.id,
@@ -1019,7 +1187,7 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({ onNavigateToVault }) =
                                 });
                                 setIsSocraticOpen(true);
                               }}
-                              className="text-xs font-semibold text-indigo-700 hover:text-indigo-900 hover:underline flex items-center gap-1 self-start sm:self-auto"
+                              className="text-xs font-semibold text-indigo-700 hover:text-indigo-900 hover:underline flex items-center gap-1 self-start sm:self-auto cursor-pointer"
                             >
                               <HelpCircle className="w-3.5 h-3.5" />
                               <span>Tanya AI Socratic tentang soal ini</span>
@@ -1041,6 +1209,7 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({ onNavigateToVault }) =
           <div className="mt-8 flex flex-col md:flex-row items-center justify-between gap-4">
             <div className="flex flex-col sm:flex-row items-center gap-3 w-full md:w-auto">
               <button
+                type="button"
                 onClick={() => {
                   if (onNavigateToVault) {
                     onNavigateToVault();
@@ -1054,6 +1223,7 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({ onNavigateToVault }) =
               </button>
 
               <button
+                type="button"
                 onClick={() => {
                   if (typeof window !== 'undefined') {
                     window.dispatchEvent(new CustomEvent('apex_navigate_tab', { detail: 'radar' }));
@@ -1061,12 +1231,13 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({ onNavigateToVault }) =
                 }}
                 className="w-full sm:w-auto flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-[#393E46] hover:bg-[#222831] text-white font-semibold text-xs sm:text-sm transition shadow cursor-pointer"
               >
-                <BarChart3 className="w-4 h-4" /> Radar Kognitif & PTN
+                <BarChart3 className="w-4 h-4" /> Radar Kognitif &amp; PTN
               </button>
             </div>
 
             <div className="flex flex-col sm:flex-row items-center gap-3 w-full md:w-auto">
               <button
+                type="button"
                 onClick={() => {
                   setExamPhase('lobby');
                   setExamResult(null);
@@ -1077,7 +1248,8 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({ onNavigateToVault }) =
               </button>
 
               <button
-                onClick={() => startNewSimulation(examMode)}
+                type="button"
+                onClick={() => void startNewSimulation(examMode)}
                 className="w-full sm:w-auto flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-xs sm:text-sm transition shadow-sm cursor-pointer"
               >
                 <RotateCcw className="w-4 h-4" /> Ujian Baru
@@ -1085,20 +1257,32 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({ onNavigateToVault }) =
             </div>
           </div>
         </div>
+
+        {/* Socratic Modal mounted inside Result Review view */}
+        {socraticTargetQuestion && (
+          <SocraticModal
+            isOpen={isSocraticOpen}
+            onClose={() => {
+              setIsSocraticOpen(false);
+              setActiveReviewQuestionForSocratic(null);
+            }}
+            question={socraticTargetQuestion}
+          />
+        )}
       </div>
     );
   }
 
-  // AUTH GUARD: Require login before taking CBT Exam
+  // AUTH GUARD
   if (!user) {
     return (
       <div className="max-w-2xl mx-auto py-16 px-4">
         <div className="glass-panel rounded-3xl p-8 sm:p-10 text-center border border-indigo-500/30 glow-primary">
-          <div className="w-16 h-16 rounded-2xl bg-gradient-to-tr from-indigo-600/30 to-purple-600/30 border border-indigo-500/40 text-indigo-300 flex items-center justify-center mx-auto mb-5 shadow-lg shadow-indigo-500/20">
+          <div className="w-16 h-16 rounded-2xl bg-indigo-100 border border-indigo-300 text-indigo-700 flex items-center justify-center mx-auto mb-5 shadow-sm">
             <Lock className="w-8 h-8" />
           </div>
 
-          <span className="px-3 py-1 rounded-full text-xs font-semibold bg-indigo-500/10 text-indigo-400 border border-indigo-500/20 inline-flex items-center gap-1.5 mb-3">
+          <span className="px-3 py-1 rounded-full text-xs font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 inline-flex items-center gap-1.5 mb-3">
             <Shield className="w-3.5 h-3.5" /> Akses Terbatas • Akun Pejuang Diperlukan
           </span>
 
@@ -1106,14 +1290,15 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({ onNavigateToVault }) =
             Daftar atau Masuk untuk Mengikuti Ujian CBT
           </h2>
 
-          <p className="text-sm text-slate-400 max-w-lg mx-auto leading-relaxed mb-8">
+          <p className="text-sm text-[#7A8290] max-w-lg mx-auto leading-relaxed mb-8">
             Platform memerlukan identitas pejuang terdaftar agar sistem dapat mengalibrasi kemampuan laten IRT 3PL (θ), menjadwalkan repetisi kesalahan ke <strong>Buku Dosa (FSRS)</strong>, dan memproyeksikan peluang kelulusan PTN Anda secara akurat.
           </p>
 
           <div className="flex justify-center">
             <button
+              type="button"
               onClick={openAuthModal}
-              className="w-full sm:w-auto px-7 py-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-sm transition shadow-lg shadow-indigo-600/30 flex items-center justify-center gap-2"
+              className="w-full sm:w-auto px-7 py-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-sm transition shadow-lg shadow-indigo-600/30 flex items-center justify-center gap-2 cursor-pointer"
             >
               <UserCheck className="w-4 h-4" />
               <span>Masuk / Buat Akun Baru</span>
@@ -1124,11 +1309,10 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({ onNavigateToVault }) =
     );
   }
 
-  // LOBBY VIEW: Official CBT Exam Lobby (Sprint 14 Soal vs Simulasi Akbar 54 Soal)
+  // LOBBY VIEW
   if (examPhase === 'lobby') {
     return (
       <div className="max-w-6xl mx-auto py-8 px-4 sm:px-6 lg:px-8 space-y-8 animate-in fade-in duration-300">
-        {/* Lobby Header */}
         <div className="bg-white border border-[#929AAB]/30 rounded-3xl p-6 sm:p-8 shadow-sm">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
             <div className="space-y-2">
@@ -1137,21 +1321,23 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({ onNavigateToVault }) =
                 <span>APEX CBT ENGINE • STANDAR IRT 3PL 2027</span>
               </div>
               <h1 className="text-2xl sm:text-3xl font-extrabold text-[#393E46] tracking-tight">
-                Lobi Simulasi & Ujian Diagnostik CBT
+                Lobi Simulasi &amp; Ujian Diagnostik CBT
               </h1>
-              <p className="text-sm text-[#929AAB] max-w-2xl leading-relaxed">
+              <p className="text-sm text-[#7A8290] max-w-2xl leading-relaxed">
                 Pilih format simulasi sesuai target belajar Anda. Skor dihitung menggunakan pemodelan Item Response Theory (IRT 3PL) dan seluruh butir salah/ragu akan otomatis disinkronisasi ke Buku Dosa (FSRS).
               </p>
             </div>
 
             <div className="flex items-center gap-3 shrink-0">
               <div className="p-3.5 rounded-2xl bg-[#EEEEEE] border border-[#929AAB]/25 text-center min-w-[130px]">
-                <span className="block text-[11px] text-[#929AAB] font-medium">Bank Soal HOTS</span>
+                <span className="block text-[11px] text-[#7A8290] font-medium">Bank Soal HOTS</span>
                 <span className="text-lg font-bold text-[#393E46]">54 Soal</span>
-                <span className="block text-[10px] text-emerald-600 font-semibold">Terkalibrasi IRT</span>
+                <span className="block text-[10px] text-emerald-600 font-semibold">
+                  Terkalibrasi IRT
+                </span>
               </div>
               <div className="p-3.5 rounded-2xl bg-[#EEEEEE] border border-[#929AAB]/25 text-center min-w-[130px]">
-                <span className="block text-[11px] text-[#929AAB] font-medium">Subtes SNBT</span>
+                <span className="block text-[11px] text-[#7A8290] font-medium">Subtes SNBT</span>
                 <span className="text-lg font-bold text-[#393E46]">7 Subtes</span>
                 <span className="block text-[10px] text-indigo-600 font-semibold">Resmi BP3</span>
               </div>
@@ -1159,9 +1345,24 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({ onNavigateToVault }) =
           </div>
         </div>
 
-        {/* Resumable Session Card (if unfinished session exists in local cache) */}
+        {startError && (
+          <div className="p-4 rounded-2xl bg-rose-50 border border-rose-300 text-rose-800 text-xs flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+              <span>{startError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setStartError(null)}
+              className="font-bold text-rose-700 hover:text-rose-950 cursor-pointer"
+            >
+              ✕
+            </button>
+          </div>
+        )}
+
         {savedSessionInfo && (
-          <div className="bg-gradient-to-r from-emerald-50 via-teal-50 to-emerald-50 border-2 border-emerald-400/80 rounded-3xl p-6 shadow-md animate-in slide-in-from-top-4 duration-300">
+          <div className="bg-gradient-to-r from-emerald-50 via-teal-50 to-emerald-50 border-2 border-emerald-400/80 rounded-3xl p-6 shadow-md">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div className="space-y-1.5">
                 <div className="inline-flex items-center gap-2 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
@@ -1169,10 +1370,17 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({ onNavigateToVault }) =
                   <span>Sesi Simulasi Aktif Tersimpan di Perangkat</span>
                 </div>
                 <h3 className="text-lg font-bold text-[#393E46]">
-                  Lanjutkan {savedSessionInfo.examMode === 'sprint' ? 'Sprint Diagnostik' : 'Simulasi Akbar'} ({savedSessionInfo.packageCode})
+                  Lanjutkan{' '}
+                  {savedSessionInfo.examMode === 'sprint'
+                    ? 'Sprint Diagnostik'
+                    : 'Simulasi Akbar'}{' '}
+                  ({savedSessionInfo.packageCode})
                 </h3>
                 <p className="text-xs text-[#393E46]/80 flex flex-wrap items-center gap-3">
-                  <span><strong>{savedSessionInfo.answeredCount}</strong> dari {savedSessionInfo.totalCount} butir dijawab</span>
+                  <span>
+                    <strong>{savedSessionInfo.answeredCount}</strong> dari{' '}
+                    {savedSessionInfo.totalCount} butir dijawab
+                  </span>
                   <span>•</span>
                   <span className="flex items-center gap-1 font-mono text-emerald-800 font-bold">
                     <Clock className="w-3.5 h-3.5 text-emerald-600" />
@@ -1183,15 +1391,16 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({ onNavigateToVault }) =
 
               <div className="flex items-center gap-2.5 shrink-0">
                 <button
+                  type="button"
                   onClick={discardSavedSession}
                   className="px-4 py-2.5 rounded-xl bg-white hover:bg-rose-50 text-rose-600 hover:text-rose-700 border border-rose-200 text-xs font-semibold transition cursor-pointer flex items-center gap-1.5"
-                  title="Hapus sesi ini dan mulai baru"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                   <span>Hapus Cache</span>
                 </button>
 
                 <button
+                  type="button"
                   onClick={resumeSavedSession}
                   className="px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-bold shadow-md shadow-emerald-600/25 transition cursor-pointer flex items-center gap-2"
                 >
@@ -1203,13 +1412,12 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({ onNavigateToVault }) =
           </div>
         )}
 
-        {/* Exam Mode Cards Grid */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          {/* Card 1: Sprint Diagnostik */}
+          {/* Sprint Card */}
           <div className="group bg-white border border-[#929AAB]/30 hover:border-amber-400 rounded-3xl p-6 sm:p-8 flex flex-col justify-between transition-all duration-200 shadow-sm hover:shadow-lg">
             <div className="space-y-5">
               <div className="flex items-center justify-between">
-                <div className="w-13 h-13 rounded-2xl bg-amber-500/10 text-amber-600 flex items-center justify-center border border-amber-500/20 group-hover:scale-105 transition">
+                <div className="w-13 h-13 rounded-2xl bg-amber-500/10 text-amber-600 flex items-center justify-center border border-amber-500/20">
                   <Zap className="w-7 h-7 text-amber-500" />
                 </div>
                 <div className="flex items-center gap-2">
@@ -1226,7 +1434,7 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({ onNavigateToVault }) =
                 <h3 className="text-xl font-bold text-[#393E46] group-hover:text-amber-600 transition">
                   Sprint Diagnostik 14 Soal
                 </h3>
-                <p className="text-xs text-[#929AAB] mt-1.5 leading-relaxed">
+                <p className="text-xs text-[#7A8290] mt-1.5 leading-relaxed">
                   Evaluasi adaptif kilat 2 butir per subtes untuk mendiagnosis kelemahan konseptual dan mengkalibrasi indeks metakognisi tanpa memakan waktu lama.
                 </p>
               </div>
@@ -1234,15 +1442,17 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({ onNavigateToVault }) =
               <div className="space-y-2.5 pt-2 border-t border-[#929AAB]/20 text-xs text-[#393E46]">
                 <div className="flex items-center gap-2.5">
                   <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                  <span><strong>14 Butir Soal HOTS</strong> (2 butir x 7 subtes SNBT)</span>
+                  <span>
+                    <strong>14 Butir Soal HOTS</strong> (2 butir x 7 subtes SNBT)
+                  </span>
                 </div>
                 <div className="flex items-center gap-2.5">
                   <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                  <span>Kalkulasi Skor IRT 3PL & Theta (θ) Instan</span>
+                  <span>Kalkulasi Skor IRT 3PL &amp; Theta (θ) Instan</span>
                 </div>
                 <div className="flex items-center gap-2.5">
                   <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                  <span>Deteksi Fatal Blindspot & Pacing Rush</span>
+                  <span>Deteksi Fatal Blindspot &amp; Pacing Rush</span>
                 </div>
                 <div className="flex items-center gap-2.5">
                   <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
@@ -1253,21 +1463,22 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({ onNavigateToVault }) =
 
             <div className="mt-8 pt-4">
               <button
-                onClick={() => startNewSimulation('sprint')}
-                className="w-full py-3.5 px-5 rounded-2xl bg-[#393E46] hover:bg-[#222831] text-white font-bold text-sm transition shadow flex items-center justify-center gap-2 cursor-pointer group-hover:bg-amber-600 group-hover:shadow-amber-600/25"
+                type="button"
+                disabled={isStarting}
+                onClick={() => void startNewSimulation('sprint')}
+                className="w-full py-3.5 px-5 rounded-2xl bg-[#393E46] hover:bg-amber-600 disabled:opacity-50 text-white font-bold text-sm transition shadow flex items-center justify-center gap-2 cursor-pointer"
               >
                 <Zap className="w-4 h-4 text-amber-300" />
-                <span>Mulai Sprint 14 Soal Sekarang</span>
+                <span>{isStarting ? 'Menyiapkan Soal...' : 'Mulai Sprint 14 Soal Sekarang'}</span>
                 <ArrowRight className="w-4 h-4" />
               </button>
             </div>
           </div>
 
-          {/* Card 2: Simulasi Akbar 54 Soal */}
+          {/* Full Exam Card */}
           <div className="group bg-white border border-[#929AAB]/30 hover:border-indigo-400 rounded-3xl p-6 sm:p-8 flex flex-col justify-between transition-all duration-200 shadow-sm hover:shadow-lg relative overflow-hidden">
-            {/* Top Pro Banner */}
             <div className="absolute top-4 right-4">
-              {user?.tier === 'PRO' || user?.role === 'ADMIN' ? (
+              {user.tier === 'PRO' || user.role === 'ADMIN' ? (
                 <span className="px-3 py-1 rounded-full text-xs font-bold bg-indigo-100 text-indigo-800 border border-indigo-200 flex items-center gap-1">
                   <Award className="w-3.5 h-3.5 text-indigo-600" /> Paket Pro Aktif
                 </span>
@@ -1280,24 +1491,26 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({ onNavigateToVault }) =
 
             <div className="space-y-5">
               <div className="flex items-center">
-                <div className="w-13 h-13 rounded-2xl bg-indigo-500/10 text-indigo-600 flex items-center justify-center border border-indigo-500/20 group-hover:scale-105 transition">
+                <div className="w-13 h-13 rounded-2xl bg-indigo-500/10 text-indigo-600 flex items-center justify-center border border-indigo-500/20">
                   <Flame className="w-7 h-7 text-indigo-600" />
                 </div>
               </div>
 
               <div>
-                <h3 className="text-xl font-bold text-[#393E46] group-hover:text-indigo-600 transition flex items-center gap-2">
-                  <span>Simulasi Akbar UTBK 54 Soal</span>
+                <h3 className="text-xl font-bold text-[#393E46] group-hover:text-indigo-600 transition">
+                  Simulasi Akbar UTBK 54 Soal
                 </h3>
-                <p className="text-xs text-[#929AAB] mt-1.5 leading-relaxed">
-                  Kondisi tryout riil sesuai regulasi standar BP3 Kemendikbudristek untuk menguji stamina mental, pembagian pacing waktu 195 menit, dan akurasi tryout sesungguhnya.
+                <p className="text-xs text-[#7A8290] mt-1.5 leading-relaxed">
+                  Kondisi tryout riil sesuai regulasi standar BP3 Kemendikbudristek untuk menguji stamina mental dan akurasi tryout sesungguhnya.
                 </p>
               </div>
 
               <div className="space-y-2.5 pt-2 border-t border-[#929AAB]/20 text-xs text-[#393E46]">
                 <div className="flex items-center gap-2.5">
                   <CheckCircle2 className="w-4 h-4 text-indigo-600 shrink-0" />
-                  <span><strong>54 Soal HOTS Lengkap</strong> (7 Subtes SNBT Penuh)</span>
+                  <span>
+                    <strong>54 Soal HOTS Lengkap</strong> (7 Subtes SNBT Penuh)
+                  </span>
                 </div>
                 <div className="flex items-center gap-2.5">
                   <CheckCircle2 className="w-4 h-4 text-indigo-600 shrink-0" />
@@ -1305,7 +1518,7 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({ onNavigateToVault }) =
                 </div>
                 <div className="flex items-center gap-2.5">
                   <CheckCircle2 className="w-4 h-4 text-indigo-600 shrink-0" />
-                  <span>Proyeksi Lolos Kompas PTN & Analisis Rasio Keketatan</span>
+                  <span>Proyeksi Lolos Kompas PTN &amp; Analisis Rasio Keketatan</span>
                 </div>
                 <div className="flex items-center gap-2.5">
                   <CheckCircle2 className="w-4 h-4 text-indigo-600 shrink-0" />
@@ -1315,17 +1528,22 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({ onNavigateToVault }) =
             </div>
 
             <div className="mt-8 pt-4">
-              {user?.tier === 'PRO' || user?.role === 'ADMIN' ? (
+              {user.tier === 'PRO' || user.role === 'ADMIN' ? (
                 <button
-                  onClick={() => startNewSimulation('full')}
-                  className="w-full py-3.5 px-5 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-sm transition shadow-lg shadow-indigo-600/25 flex items-center justify-center gap-2 cursor-pointer"
+                  type="button"
+                  disabled={isStarting}
+                  onClick={() => void startNewSimulation('full')}
+                  className="w-full py-3.5 px-5 rounded-2xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-bold text-sm transition shadow-lg shadow-indigo-600/25 flex items-center justify-center gap-2 cursor-pointer"
                 >
                   <Play className="w-4 h-4 fill-white" />
-                  <span>Mulai Simulasi Akbar 54 Soal</span>
+                  <span>
+                    {isStarting ? 'Menyiapkan Soal...' : 'Mulai Simulasi Akbar 54 Soal'}
+                  </span>
                   <ArrowRight className="w-4 h-4" />
                 </button>
               ) : (
                 <button
+                  type="button"
                   onClick={openUpgradeModal}
                   className="w-full py-3.5 px-5 rounded-2xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white font-bold text-sm transition shadow-lg shadow-amber-500/25 flex items-center justify-center gap-2 cursor-pointer"
                 >
@@ -1337,84 +1555,72 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({ onNavigateToVault }) =
             </div>
           </div>
         </div>
-
-        {/* Engine Specs & Features */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-4">
-          <div className="bg-white border border-[#929AAB]/25 rounded-2xl p-5 shadow-sm space-y-2">
-            <div className="w-9 h-9 rounded-xl bg-slate-100 text-[#393E46] flex items-center justify-center">
-              <Shield className="w-4 h-4 text-indigo-600" />
-            </div>
-            <h4 className="text-sm font-bold text-[#393E46]">Anti-Cheat & Lockdown</h4>
-            <p className="text-xs text-[#929AAB] leading-relaxed">
-              Mendeteksi pergantian tab dan jeda sesi pengerjaan dengan audit telemetry real-time demi integritas hasil latihan Anda.
-            </p>
-          </div>
-
-          <div className="bg-white border border-[#929AAB]/25 rounded-2xl p-5 shadow-sm space-y-2">
-            <div className="w-9 h-9 rounded-xl bg-slate-100 text-[#393E46] flex items-center justify-center">
-              <BarChart3 className="w-4 h-4 text-emerald-600" />
-            </div>
-            <h4 className="text-sm font-bold text-[#393E46]">Algoritma IRT 3-Parameter</h4>
-            <p className="text-xs text-[#929AAB] leading-relaxed">
-              Skor tidak mengandalkan jumlah butir benar mentah, melainkan kalibrasi daya beda (a), kesulitan butir (b), dan tebakan semu (c).
-            </p>
-          </div>
-
-          <div className="bg-white border border-[#929AAB]/25 rounded-2xl p-5 shadow-sm space-y-2">
-            <div className="w-9 h-9 rounded-xl bg-slate-100 text-[#393E46] flex items-center justify-center">
-              <BookOpen className="w-4 h-4 text-amber-600" />
-            </div>
-            <h4 className="text-sm font-bold text-[#393E46]">Siklus Otonom FSRS v5</h4>
-            <p className="text-xs text-[#929AAB] leading-relaxed">
-              Soal salah langsung otomatis dijadwalkan ke Buku Dosa dengan interval spaced repetition adaptif hingga terbukti Anda kuasai.
-            </p>
-          </div>
-        </div>
       </div>
     );
   }
 
   if (questions.length === 0) {
     return (
-      <div className="min-h-[500px] flex items-center justify-center">
-        <div className="text-center">
-          <div className="w-12 h-12 border-4 border-indigo-500/30 border-t-indigo-500 rounded-full animate-spin mx-auto mb-4" />
-          <p className="text-slate-400 text-sm">Menyiapkan Bank Soal UTBK & Engine IRT...</p>
-        </div>
+      <div className="min-h-[400px] flex flex-col items-center justify-center gap-4">
+        <p className="text-[#7A8290] text-sm">Belum ada soal dimuat untuk sesi ini.</p>
+        <button
+          type="button"
+          onClick={() => setExamPhase('lobby')}
+          className="px-4 py-2 rounded-xl bg-[#393E46] text-white text-xs font-semibold cursor-pointer"
+        >
+          Kembali ke Lobi Ujian
+        </button>
       </div>
     );
   }
 
   const isDoubt = doubtList[currentQ?.id] || false;
   const currentAnswer = answers[currentQ?.id]?.response || '';
+  const totalAnsweredCount = countAnswered(answers);
 
   return (
     <div className="max-w-7xl mx-auto py-6 px-4 sm:px-6 lg:px-8">
-      {/* Anti-Cheat Notification Banner */}
       {antiCheatAlert && (
-        <div className="mb-4 p-3 bg-amber-950/80 border border-amber-500/40 rounded-xl flex items-center justify-between text-amber-200 text-xs sm:text-sm animate-pulse">
+        <div className="mb-4 p-3 bg-amber-50 border border-amber-400 rounded-xl flex items-center justify-between text-amber-900 text-xs sm:text-sm">
           <div className="flex items-center gap-2">
-            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
             <span>{antiCheatAlert}</span>
           </div>
           <button
+            type="button"
             onClick={() => setAntiCheatAlert(null)}
-            className="text-amber-400 hover:text-white text-xs underline ml-2"
+            className="text-amber-700 hover:text-amber-950 text-xs underline ml-2 cursor-pointer"
           >
             Tutup
           </button>
         </div>
       )}
 
-      {/* Mode Selector & Status Bar */}
-      {/* Resume Notification Banner if restored from local cache */}
+      {submitError && (
+        <div className="mb-4 p-3.5 bg-rose-50 border border-rose-400 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-rose-900 text-xs sm:text-sm">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+            <span>{submitError}</span>
+          </div>
+          <button
+            type="button"
+            disabled={isSubmitting}
+            onClick={() => void executeSubmitExam()}
+            className="px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs cursor-pointer shrink-0"
+          >
+            Coba Kumpulkan Ulang
+          </button>
+        </div>
+      )}
+
       {resumeNotification && (
-        <div className="mb-4 p-3.5 bg-emerald-50 border border-emerald-300 rounded-2xl flex items-center justify-between text-emerald-900 text-xs sm:text-sm animate-in fade-in shadow-sm">
+        <div className="mb-4 p-3.5 bg-emerald-50 border border-emerald-300 rounded-2xl flex items-center justify-between text-emerald-900 text-xs sm:text-sm shadow-sm">
           <div className="flex items-center gap-2.5">
             <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
             <span>{resumeNotification}</span>
           </div>
           <button
+            type="button"
             onClick={() => setResumeNotification(null)}
             className="text-emerald-700 hover:text-emerald-950 font-semibold text-xs ml-2 underline cursor-pointer"
           >
@@ -1423,33 +1629,35 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({ onNavigateToVault }) =
         </div>
       )}
 
-      {/* Mode Selector & Status Bar */}
+      {/* Mode Selector */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4 px-1">
-        <div className="flex items-center gap-2">
-          <span className="text-xs text-slate-400 font-medium">Format Simulasi UTBK 2027:</span>
-          <div className="inline-flex rounded-xl bg-slate-900/90 border border-slate-800 p-1">
+        <div className="flex items-center gap-2 flex-wrap">
+          <span className="text-xs text-[#7A8290] font-medium">Format Simulasi UTBK 2027:</span>
+          <div className="inline-flex rounded-xl bg-[#EEEEEE] border border-[#929AAB]/30 p-1">
             <button
+              type="button"
               onClick={() => requestFormatChange('sprint')}
               className={`px-3 py-1 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer ${
                 examMode === 'sprint'
-                  ? 'bg-indigo-600 text-white shadow'
-                  : 'text-slate-400 hover:text-white'
+                  ? 'bg-[#393E46] text-white shadow'
+                  : 'text-[#393E46] hover:bg-white/60'
               }`}
             >
               <Zap className="w-3.5 h-3.5 text-amber-400" />
-              <span>Sprint Diagnostik (14 Soal • 2/Subtes)</span>
+              <span>Sprint Diagnostik (14 Soal)</span>
             </button>
             <button
+              type="button"
               onClick={() => requestFormatChange('full')}
               className={`px-3 py-1 rounded-lg text-xs font-semibold transition cursor-pointer flex items-center gap-1.5 ${
                 examMode === 'full'
-                  ? 'bg-indigo-600 text-white shadow'
-                  : 'text-slate-400 hover:text-white'
+                  ? 'bg-[#393E46] text-white shadow'
+                  : 'text-[#393E46] hover:bg-white/60'
               }`}
             >
-              <span>Simulasi Akbar (54 Soal Lengkap)</span>
-              {user?.tier !== 'PRO' && user?.role !== 'ADMIN' && (
-                <span className="px-1.5 py-0.5 text-[9px] font-black bg-amber-400 text-slate-950 rounded uppercase shadow-sm">
+              <span>Simulasi Akbar (54 Soal)</span>
+              {user.tier !== 'PRO' && user.role !== 'ADMIN' && (
+                <span className="px-1.5 py-0.5 text-[9px] font-black bg-amber-400 text-slate-950 rounded uppercase">
                   PRO
                 </span>
               )}
@@ -1457,162 +1665,177 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({ onNavigateToVault }) =
           </div>
         </div>
 
-        <span className="text-xs text-slate-400">
-          Total Bank Soal: <strong className="text-cyan-400">54 Soal HOTS</strong> Terkalibrasi IRT 3PL
+        <span className="text-xs text-[#7A8290]">
+          Total Bank Soal: <strong className="text-indigo-700">54 Soal HOTS</strong> Terkalibrasi IRT 3PL
         </span>
       </div>
 
       {/* Top Exam Header Bar */}
-      <div className="glass-panel rounded-2xl p-4 mb-6 border border-slate-800 flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-2.5">
+      <div className="bg-white rounded-2xl p-4 mb-6 border border-[#929AAB]/30 shadow-sm flex flex-wrap items-center justify-between gap-4">
+        <div className="flex items-center gap-2.5 flex-wrap">
           <button
+            type="button"
             onClick={() => setShowExitToLobbyModal(true)}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-slate-300 hover:text-white text-xs font-semibold transition cursor-pointer shadow-sm"
-            title="Kembali ke Lobi (Sesi otomatis tersimpan)"
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#EEEEEE] hover:bg-[#E0E0E0] border border-[#929AAB]/30 text-[#393E46] text-xs font-semibold transition cursor-pointer"
           >
-            <ChevronLeft className="w-3.5 h-3.5 text-slate-400" />
+            <ChevronLeft className="w-3.5 h-3.5" />
             <span>Lobi Ujian</span>
           </button>
-          <span className="px-2.5 py-1 rounded-lg text-[11px] font-mono font-bold bg-cyan-950/60 text-cyan-300 border border-cyan-500/30">
+          <span className="px-2.5 py-1 rounded-lg text-[11px] font-mono font-bold bg-cyan-50 text-cyan-800 border border-cyan-200">
             {packageCode}
           </span>
-          <span className="px-3 py-1 rounded-lg text-xs font-bold uppercase tracking-wider bg-indigo-600/20 text-indigo-300 border border-indigo-500/30">
+          <span className="px-3 py-1 rounded-lg text-xs font-bold uppercase tracking-wider bg-indigo-50 text-indigo-700 border border-indigo-200">
             {currentQ?.subtest.replace(/_/g, ' ')}
           </span>
-          <span className="text-xs text-slate-400 hidden sm:inline">
-            Topik: <strong className="text-slate-200">{currentQ?.topic}</strong> ({currentQ?.subtopic})
+          <span className="text-xs text-[#7A8290] hidden sm:inline">
+            Topik: <strong className="text-[#393E46]">{currentQ?.topic}</strong> ({currentQ?.subtopic})
           </span>
         </div>
 
-        {/* Timer & Socratic Button */}
         <div className="flex items-center gap-3">
           <button
+            type="button"
             onClick={() => setIsSocraticOpen(true)}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gradient-to-r from-indigo-600/30 to-purple-600/30 hover:from-indigo-600/50 hover:to-purple-600/50 border border-indigo-500/40 text-indigo-300 text-xs font-medium transition shadow-sm glow-primary"
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 border border-indigo-300 text-indigo-800 text-xs font-semibold transition cursor-pointer"
           >
-            <Sparkles className="w-3.5 h-3.5 text-indigo-400" />
+            <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
             <span>Saya Buntu (AI Mentor)</span>
           </button>
 
           <div
             className={`flex items-center gap-2 px-3.5 py-1.5 rounded-xl border font-mono text-sm font-semibold ${
               secondsRemaining < 300
-                ? 'bg-red-950/40 border-red-500/40 text-red-400 animate-pulse'
-                : 'bg-slate-900 border-slate-700/80 text-slate-200'
+                ? 'bg-rose-50 border-rose-400 text-rose-700 animate-pulse'
+                : 'bg-[#EEEEEE] border-[#929AAB]/30 text-[#393E46]'
             }`}
           >
-            <Clock className="w-4 h-4 text-slate-400" />
+            <Clock className="w-4 h-4" />
             <span>{formatTime(secondsRemaining)}</span>
           </div>
         </div>
       </div>
 
-      {/* Main CBT Layout: Question Area + Palette Sidebar */}
+      {/* Main CBT Layout */}
       <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
-        {/* Question Area (3 Cols) */}
         <div className="lg:col-span-3 space-y-6">
-          <div className="glass-panel rounded-2xl p-6 border border-slate-800/80 min-h-[420px] flex flex-col justify-between">
+          <div className="bg-white rounded-2xl p-6 border border-[#929AAB]/30 shadow-sm min-h-[420px] flex flex-col justify-between">
             <div>
-              {/* Question Number & Type */}
-              <div className="flex items-center justify-between pb-4 mb-4 border-b border-slate-800">
-                <span className="text-sm font-semibold text-slate-300">
+              <div className="flex items-center justify-between pb-4 mb-4 border-b border-[#929AAB]/20">
+                <span className="text-sm font-semibold text-[#393E46]">
                   Soal No. {currentIndex + 1} dari {questions.length}
                 </span>
-                <span className="text-xs px-2.5 py-0.5 rounded-md bg-slate-800 text-slate-400 border border-slate-700">
-                  Pilihan Ganda Tunggal
+                <span className="text-xs px-2.5 py-0.5 rounded-md bg-[#EEEEEE] text-[#393E46] border border-[#929AAB]/30">
+                  {currentQ?.questionType === 'NUMERIC_INPUT'
+                    ? 'Isian Singkat Numerik'
+                    : currentQ?.questionType === 'COMPLEX_CHOICE'
+                    ? 'Pilihan Ganda Kompleks'
+                    : 'Pilihan Ganda Tunggal'}
                 </span>
               </div>
 
-              {/* Prompt Text with LaTeX */}
-              <div className="text-base text-slate-100 leading-relaxed mb-6">
+              <div className="text-base text-[#393E46] leading-relaxed mb-6">
                 <MathRenderer content={currentQ?.promptHtml || ''} />
               </div>
 
-              {/* Options */}
-              <div className="space-y-3">
-                {currentQ?.options.map(opt => {
-                  const isSelected = currentAnswer === opt.id;
-                  return (
-                    <button
-                      key={opt.id}
-                      onClick={() => handleSelectOption(opt.id)}
-                      className={`w-full text-left p-3.5 rounded-xl border flex items-center gap-3.5 transition duration-150 ${
-                        isSelected
-                          ? 'bg-[#393E46]/10 border-[#393E46] text-[#393E46] font-medium shadow-sm'
-                          : 'bg-slate-900/60 border-slate-800/80 text-[#393E46] hover:bg-slate-800/60 hover:border-slate-700'
-                      }`}
-                    >
-                      <div
-                        className={`w-7 h-7 rounded-lg flex items-center justify-center font-bold text-xs shrink-0 ${
+              {currentQ?.questionType === 'NUMERIC_INPUT' ? (
+                <div className="space-y-2">
+                  <label className="block text-xs font-semibold text-[#393E46]">
+                    Masukkan Jawaban Numerik Anda:
+                  </label>
+                  <input
+                    type="text"
+                    value={currentAnswer}
+                    onChange={(e) => handleSelectOption(e.target.value)}
+                    placeholder="Contoh: 42 atau 3.5"
+                    className="w-full sm:max-w-xs bg-[#F7F7F7] border border-[#929AAB]/40 rounded-xl px-4 py-3 text-sm font-mono text-[#393E46] focus:outline-none focus:border-indigo-500"
+                  />
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {currentQ?.options.map((opt) => {
+                    const isSelected = currentAnswer === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => handleSelectOption(opt.id)}
+                        className={`w-full text-left p-3.5 rounded-xl border flex items-center gap-3.5 transition duration-150 cursor-pointer ${
                           isSelected
-                            ? 'bg-[#393E46] text-[#F7F7F7]'
-                            : 'bg-slate-800 text-[#393E46] border border-slate-700'
+                            ? 'bg-indigo-50 border-indigo-600 text-[#393E46] font-medium shadow-sm'
+                            : 'bg-[#F7F7F7] border-[#929AAB]/30 text-[#393E46] hover:bg-[#EEEEEE]'
                         }`}
                       >
-                        {opt.id}
-                      </div>
-                      <div className="flex-1 text-sm">
-                        <MathRenderer content={opt.text} />
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
+                        <div
+                          className={`w-7 h-7 rounded-lg flex items-center justify-center font-bold text-xs shrink-0 ${
+                            isSelected
+                              ? 'bg-[#393E46] text-[#F7F7F7]'
+                              : 'bg-white text-[#393E46] border border-[#929AAB]/40'
+                          }`}
+                        >
+                          {opt.id}
+                        </div>
+                        <div className="flex-1 text-sm">
+                          <MathRenderer content={opt.text} />
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
 
-              {/* 3-Level Metacognitive Confidence Quick Toggle & Pacing Alert */}
-              <div className="mt-6 pt-4 border-t border-slate-800/80 space-y-3">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-slate-900/60 p-3 rounded-xl border border-slate-800">
+              {/* Confidence Selector & Pacing Alert */}
+              <div className="mt-6 pt-4 border-t border-[#929AAB]/20 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-[#F7F7F7] p-3 rounded-xl border border-[#929AAB]/25">
                   <div className="flex items-center gap-2">
-                    <Target className="w-4 h-4 text-indigo-400" />
-                    <span className="text-xs font-semibold text-slate-300">
+                    <Target className="w-4 h-4 text-indigo-600" />
+                    <span className="text-xs font-semibold text-[#393E46]">
                       Tingkat Keyakinan Jawaban:
                     </span>
                   </div>
-                  <div className="inline-flex rounded-xl bg-slate-950 border border-slate-800 p-1 gap-1">
+                  <div className="inline-flex rounded-xl bg-[#EEEEEE] border border-[#929AAB]/30 p-1 gap-1">
                     <button
                       type="button"
                       onClick={() => handleSetConfidence('HIGH')}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 ${
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
                         answers[currentQ?.id]?.confidence === 'HIGH'
                           ? 'bg-emerald-600 text-white shadow'
-                          : 'text-slate-400 hover:text-emerald-400'
+                          : 'text-[#393E46] hover:bg-white'
                       }`}
                     >
-                      <span>🟢 Yakin (100%)</span>
+                      🟢 Yakin (100%)
                     </button>
                     <button
                       type="button"
                       onClick={() => handleSetConfidence('MEDIUM')}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 ${
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
                         (answers[currentQ?.id]?.confidence || 'MEDIUM') === 'MEDIUM'
                           ? 'bg-amber-600 text-white shadow'
-                          : 'text-slate-400 hover:text-amber-400'
+                          : 'text-[#393E46] hover:bg-white'
                       }`}
                     >
-                      <span>🟡 Netral (70%)</span>
+                      🟡 Netral (70%)
                     </button>
                     <button
                       type="button"
                       onClick={() => handleSetConfidence('LOW')}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 ${
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
                         answers[currentQ?.id]?.confidence === 'LOW'
                           ? 'bg-rose-600 text-white shadow'
-                          : 'text-slate-400 hover:text-rose-400'
+                          : 'text-[#393E46] hover:bg-white'
                       }`}
                     >
-                      <span>🔴 Ragu (40%)</span>
+                      🔴 Ragu (40%)
                     </button>
                   </div>
                 </div>
 
-                {/* Pacing Info Alert if time spent > 90s (Calm, non-distracting) */}
                 {(answers[currentQ?.id]?.timeSpentSec || 0) > 90 && (
-                  <div className="p-3 rounded-xl bg-amber-50/90 border border-amber-300 text-amber-900 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shadow-sm animate-in fade-in">
+                  <div className="p-3 rounded-xl bg-amber-50/90 border border-amber-300 text-amber-900 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shadow-sm">
                     <div className="flex items-center gap-2">
                       <Clock className="w-4 h-4 text-amber-600 shrink-0" />
                       <span>
                         💡 <strong>Pacing Info:</strong> Anda telah berada di soal ini selama{' '}
-                        <strong>{answers[currentQ?.id]?.timeSpentSec} detik</strong>. Jika menemui kebuntuan konsep, tandai ragu dan prioritaskan soal berikutnya.
+                        <strong>{answers[currentQ?.id]?.timeSpentSec} detik</strong>.
                       </span>
                     </div>
                     {!doubtList[currentQ?.id] && (
@@ -1621,7 +1844,7 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({ onNavigateToVault }) =
                         onClick={toggleDoubt}
                         className="px-2.5 py-1 rounded-lg bg-amber-200/90 hover:bg-amber-300 text-amber-950 font-bold text-[11px] shrink-0 self-start sm:self-auto transition cursor-pointer"
                       >
-                        Tandai Ragu & Lanjut
+                        Tandai Ragu &amp; Lanjut
                       </button>
                     )}
                   </div>
@@ -1629,22 +1852,24 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({ onNavigateToVault }) =
               </div>
             </div>
 
-            {/* Bottom Actions: Previous, Doubt, Next */}
-            <div className="pt-6 mt-6 border-t border-slate-800 flex flex-wrap items-center justify-between gap-3">
+            {/* Bottom Actions */}
+            <div className="pt-6 mt-6 border-t border-[#929AAB]/20 flex flex-wrap items-center justify-between gap-3">
               <button
+                type="button"
                 disabled={currentIndex === 0}
-                onClick={() => setCurrentIndex(prev => Math.max(0, prev - 1))}
-                className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 text-xs font-medium transition cursor-pointer"
+                onClick={() => setCurrentIndex((prev) => Math.max(0, prev - 1))}
+                className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#EEEEEE] hover:bg-[#E0E0E0] disabled:opacity-40 text-[#393E46] text-xs font-medium transition cursor-pointer"
               >
                 <ChevronLeft className="w-4 h-4" /> Soal Sebelumnya
               </button>
 
               <button
+                type="button"
                 onClick={toggleDoubt}
                 className={`flex items-center gap-1.5 px-4 py-2 rounded-xl border text-xs font-medium transition cursor-pointer ${
                   isDoubt
-                    ? 'bg-amber-500/20 border-amber-500/50 text-amber-300'
-                    : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-200'
+                    ? 'bg-amber-100 border-amber-400 text-amber-900'
+                    : 'bg-[#F7F7F7] border-[#929AAB]/40 text-[#393E46] hover:bg-[#EEEEEE]'
                 }`}
               >
                 <HelpCircle className="w-4 h-4" /> Ragu-Ragu
@@ -1652,49 +1877,55 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({ onNavigateToVault }) =
 
               {currentIndex < questions.length - 1 ? (
                 <button
-                  onClick={() => setCurrentIndex(prev => Math.min(questions.length - 1, prev + 1))}
-                  className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium transition shadow-md shadow-indigo-600/30 cursor-pointer"
+                  type="button"
+                  onClick={() =>
+                    setCurrentIndex((prev) => Math.min(questions.length - 1, prev + 1))
+                  }
+                  className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium transition shadow-md cursor-pointer"
                 >
                   Soal Berikutnya <ChevronRight className="w-4 h-4" />
                 </button>
               ) : (
                 <button
+                  type="button"
                   onClick={() => setShowSubmitModal(true)}
                   disabled={isSubmitting}
-                  className="flex items-center gap-1.5 px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold transition shadow-lg shadow-emerald-600/30 cursor-pointer"
+                  className="flex items-center gap-1.5 px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold transition shadow-lg cursor-pointer"
                 >
-                  <Send className="w-4 h-4" /> {isSubmitting ? 'Menghitung IRT...' : 'Kumpulkan Ujian'}
+                  <Send className="w-4 h-4" />{' '}
+                  {isSubmitting ? 'Menghitung IRT...' : 'Kumpulkan Ujian'}
                 </button>
               )}
             </div>
           </div>
         </div>
 
-        {/* Question Palette Sidebar (1 Col) */}
+        {/* Question Palette Sidebar */}
         <div className="lg:col-span-1">
-          <div className="glass-panel rounded-2xl p-5 border border-slate-800 sticky top-24">
-            <h3 className="font-semibold text-sm text-slate-200 mb-3">Navigasi Soal</h3>
+          <div className="bg-white rounded-2xl p-5 border border-[#929AAB]/30 shadow-sm sticky top-24">
+            <h3 className="font-semibold text-sm text-[#393E46] mb-3">Navigasi Soal</h3>
 
             <div className="grid grid-cols-4 gap-2 mb-6">
               {questions.map((q, idx) => {
-                const hasAnswered = !!answers[q.id]?.response;
+                const hasAnswered = Boolean(answers[q.id]?.response?.trim());
                 const isDoubtItem = !!doubtList[q.id];
                 const isCurrent = idx === currentIndex;
 
-                let btnClass = 'bg-slate-900 border-slate-800 text-slate-400';
+                let btnClass = 'bg-[#F7F7F7] border-[#929AAB]/30 text-[#393E46]';
                 if (isDoubtItem) {
-                  btnClass = 'bg-amber-500/20 border-amber-500/50 text-amber-300';
+                  btnClass = 'bg-amber-100 border-amber-400 text-amber-900 font-bold';
                 } else if (hasAnswered) {
-                  btnClass = 'bg-emerald-600/20 border-emerald-500/50 text-emerald-300 font-bold';
+                  btnClass = 'bg-emerald-100 border-emerald-400 text-emerald-900 font-bold';
                 }
 
                 if (isCurrent) {
-                  btnClass += ' ring-2 ring-indigo-500 ring-offset-2 ring-offset-slate-950 font-bold';
+                  btnClass += ' ring-2 ring-indigo-600 ring-offset-2 font-bold';
                 }
 
                 return (
                   <button
                     key={q.id}
+                    type="button"
                     onClick={() => setCurrentIndex(idx)}
                     className={`h-9 rounded-lg border text-xs flex items-center justify-center transition cursor-pointer ${btnClass}`}
                   >
@@ -1704,27 +1935,26 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({ onNavigateToVault }) =
               })}
             </div>
 
-            {/* Legend */}
-            <div className="text-[11px] space-y-2 border-t border-slate-800 pt-3 text-slate-400">
+            <div className="text-[11px] space-y-2 border-t border-[#929AAB]/25 pt-3 text-[#7A8290]">
               <div className="flex items-center gap-2">
-                <span className="w-3 h-3 rounded bg-emerald-600/40 border border-emerald-500/60" />
-                <span>Dijawab ({Object.values(answers).filter(a => !!a.response).length})</span>
+                <span className="w-3 h-3 rounded bg-emerald-200 border border-emerald-500" />
+                <span>Dijawab ({totalAnsweredCount})</span>
               </div>
               <div className="flex items-center gap-2">
-                <span className="w-3 h-3 rounded bg-amber-500/40 border border-amber-500/60" />
+                <span className="w-3 h-3 rounded bg-amber-200 border border-amber-500" />
                 <span>Ragu-ragu ({Object.values(doubtList).filter(Boolean).length})</span>
               </div>
               <div className="flex items-center gap-2">
-                <span className="w-3 h-3 rounded bg-slate-900 border border-slate-800" />
-                <span>Belum dijawab ({questions.length - Object.values(answers).filter(a => !!a.response).length})</span>
+                <span className="w-3 h-3 rounded bg-[#F7F7F7] border border-[#929AAB]/40" />
+                <span>Belum dijawab ({questions.length - totalAnsweredCount})</span>
               </div>
             </div>
 
-            {/* Quick Finish Button with Confirmation Modal Guard */}
             <button
+              type="button"
               onClick={() => setShowSubmitModal(true)}
               disabled={isSubmitting}
-              className="w-full mt-5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold transition cursor-pointer"
+              className="w-full mt-5 py-2.5 rounded-xl bg-[#393E46] hover:bg-[#222831] text-white text-xs font-semibold transition cursor-pointer"
             >
               Selesaikan Sesi
             </button>
@@ -1732,9 +1962,9 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({ onNavigateToVault }) =
         </div>
       </div>
 
-      {/* 1. Modal Konfirmasi Pengumpulan Ujian (Submit Confirmation Guard) */}
+      {/* Submit Confirmation Modal */}
       {showSubmitModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-200">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
           <div className="w-full max-w-lg bg-[#EEEEEE] border border-[#929AAB]/40 rounded-3xl p-6 sm:p-7 shadow-2xl space-y-5 text-[#393E46]">
             <div className="flex items-center justify-between pb-3 border-b border-[#929AAB]/25">
               <div className="flex items-center gap-2.5">
@@ -1742,118 +1972,99 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({ onNavigateToVault }) =
                   <Send className="w-4 h-4" />
                 </div>
                 <div>
-                  <h3 className="font-bold text-base text-[#393E46]">Konfirmasi Pengumpulan Ujian</h3>
-                  <span className="text-[11px] text-[#929AAB]">{packageCode} • {examMode === 'sprint' ? 'Sprint Diagnostik 14 Soal' : 'Simulasi Akbar 54 Soal'}</span>
+                  <h3 className="font-bold text-base text-[#393E46]">
+                    Konfirmasi Pengumpulan Ujian
+                  </h3>
+                  <span className="text-[11px] text-[#7A8290]">
+                    {packageCode} •{' '}
+                    {examMode === 'sprint' ? 'Sprint Diagnostik 14 Soal' : 'Simulasi Akbar 54 Soal'}
+                  </span>
                 </div>
               </div>
               <button
+                type="button"
                 onClick={() => setShowSubmitModal(false)}
-                className="text-[#929AAB] hover:text-[#393E46] text-sm p-1 rounded-lg hover:bg-black/5 cursor-pointer"
+                className="text-[#7A8290] hover:text-[#393E46] text-sm p-1 rounded-lg cursor-pointer"
               >
                 ✕
               </button>
             </div>
 
-            {/* Recap Stats Grid */}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-              <div className="bg-white p-3 rounded-xl border border-[#929AAB]/30 text-center shadow-sm">
-                <span className="text-[10px] text-[#929AAB] uppercase font-bold block">Total Soal</span>
+              <div className="bg-white p-3 rounded-xl border border-[#929AAB]/30 text-center">
+                <span className="text-[10px] text-[#7A8290] uppercase font-bold block">
+                  Total Soal
+                </span>
                 <span className="text-lg font-bold text-[#393E46]">{questions.length}</span>
               </div>
-              <div className="bg-white p-3 rounded-xl border border-[#929AAB]/30 text-center shadow-sm">
-                <span className="text-[10px] text-emerald-700 uppercase font-bold block">Dijawab</span>
-                <span className="text-lg font-bold text-emerald-600">
-                  {questions.filter(q => !!answers[q.id]?.response).length}
+              <div className="bg-white p-3 rounded-xl border border-[#929AAB]/30 text-center">
+                <span className="text-[10px] text-emerald-700 uppercase font-bold block">
+                  Dijawab
                 </span>
+                <span className="text-lg font-bold text-emerald-600">{totalAnsweredCount}</span>
               </div>
-              <div className="bg-white p-3 rounded-xl border border-[#929AAB]/30 text-center shadow-sm">
+              <div className="bg-white p-3 rounded-xl border border-[#929AAB]/30 text-center">
                 <span className="text-[10px] text-rose-700 uppercase font-bold block">Kosong</span>
-                <span className={`text-lg font-bold ${
-                  questions.length - questions.filter(q => !!answers[q.id]?.response).length > 0 ? 'text-rose-600' : 'text-[#393E46]'
-                }`}>
-                  {questions.length - questions.filter(q => !!answers[q.id]?.response).length}
+                <span className="text-lg font-bold text-rose-600">
+                  {questions.length - totalAnsweredCount}
                 </span>
               </div>
-              <div className="bg-white p-3 rounded-xl border border-[#929AAB]/30 text-center shadow-sm">
-                <span className="text-[10px] text-amber-700 uppercase font-bold block">Ragu-ragu</span>
+              <div className="bg-white p-3 rounded-xl border border-[#929AAB]/30 text-center">
+                <span className="text-[10px] text-amber-700 uppercase font-bold block">
+                  Ragu-ragu
+                </span>
                 <span className="text-lg font-bold text-amber-600">
                   {Object.values(doubtList).filter(Boolean).length}
                 </span>
               </div>
             </div>
 
-            {/* Warning if any unanswered */}
-            {questions.length - questions.filter(q => !!answers[q.id]?.response).length > 0 ? (
-              <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-300 text-rose-900 text-xs space-y-1">
-                <div className="font-bold flex items-center gap-1.5 text-rose-800">
-                  <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600" />
-                  <span>Perhatian: Masih ada {questions.length - questions.filter(q => !!answers[q.id]?.response).length} butir soal yang belum dijawab!</span>
-                </div>
-                <p className="text-[11px] leading-relaxed text-rose-700">
-                  Pada sistem penilaian IRT 3PL resmi BPPP/SNPMB, tidak ada penalti nilai minus untuk jawaban salah. Mengosongkan butir soal akan membuat estimasi kemampuan laten (θ) Anda menjadi lebih rendah.
-                </p>
-              </div>
-            ) : (
-              <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-300 text-emerald-900 text-xs flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                <span>Luar biasa! Seluruh butir soal telah berhasil Anda isi. Sisa waktu pengerjaan Anda masih {formatTime(secondsRemaining)}.</span>
-              </div>
-            )}
-
-            {/* Action buttons */}
             <div className="pt-2 flex flex-col sm:flex-row items-center justify-end gap-2.5">
               <button
                 type="button"
                 onClick={() => {
                   setShowSubmitModal(false);
-                  const firstUnansweredIdx = questions.findIndex(q => !answers[q.id]?.response);
+                  const firstUnansweredIdx = questions.findIndex(
+                    (q) => !answers[q.id]?.response?.trim()
+                  );
                   if (firstUnansweredIdx !== -1) {
                     setCurrentIndex(firstUnansweredIdx);
                   }
                 }}
                 className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-white hover:bg-[#F7F7F7] border border-[#929AAB]/40 text-xs font-semibold text-[#393E46] transition cursor-pointer"
               >
-                {questions.length - questions.filter(q => !!answers[q.id]?.response).length > 0 ? 'Periksa Soal Kosong' : 'Kembali ke Ujian'}
+                {questions.length - totalAnsweredCount > 0
+                  ? 'Periksa Soal Kosong'
+                  : 'Kembali ke Ujian'}
               </button>
 
               <button
                 type="button"
-                onClick={executeSubmitExam}
+                onClick={() => void executeSubmitExam()}
                 disabled={isSubmitting}
-                className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold transition shadow-md shadow-emerald-600/20 flex items-center justify-center gap-1.5 cursor-pointer"
+                className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold transition shadow-md flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <Send className="w-3.5 h-3.5" />
-                <span>{isSubmitting ? 'Mengkalkulasi IRT 3PL...' : 'Ya, Kumpulkan Ujian Sekarang'}</span>
+                <span>{isSubmitting ? 'Mengkalkulasi IRT 3PL...' : 'Ya, Kumpulkan Sekarang'}</span>
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* 2. Modal Konfirmasi Ganti Format Simulasi (Format Change Guard) */}
+      {/* Format Change Guard Modal */}
       {pendingFormatChange && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-200">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
           <div className="w-full max-w-md bg-[#EEEEEE] border border-[#929AAB]/40 rounded-3xl p-6 shadow-2xl space-y-4 text-[#393E46]">
-            <div className="flex items-center gap-3 pb-3 border-b border-[#929AAB]/25">
-              <div className="w-10 h-10 rounded-xl bg-amber-100 border border-amber-300 text-amber-700 flex items-center justify-center shrink-0">
-                <AlertTriangle className="w-5 h-5" />
-              </div>
-              <div>
-                <h3 className="font-bold text-base text-[#393E46]">Ganti Format Simulasi?</h3>
-                <p className="text-xs text-[#929AAB]">Sesi pengerjaan aktif akan direset</p>
-              </div>
-            </div>
-
-            <p className="text-xs text-[#393E46] leading-relaxed">
-              Anda sedang mengerjakan <strong>{examMode === 'sprint' ? 'Sprint Diagnostik' : 'Simulasi Akbar'}</strong> dan telah mengisi <strong>{Object.values(answers).filter(a => !!a.response).length} butir soal</strong>.
-              Mengganti format ke <strong>{pendingFormatChange === 'sprint' ? 'Sprint Diagnostik' : 'Simulasi Akbar'}</strong> akan membatalkan sesi ini dan membuat paket soal baru.
+            <h3 className="font-bold text-base">Ganti Format Simulasi?</h3>
+            <p className="text-xs leading-relaxed">
+              Anda telah mengisi <strong>{totalAnsweredCount} butir soal</strong>. Mengganti format akan memulai paket soal baru.
             </p>
-
-            <div className="pt-2 flex items-center justify-end gap-2.5">
+            <div className="flex items-center justify-end gap-2.5">
               <button
                 type="button"
                 onClick={() => setPendingFormatChange(null)}
-                className="px-4 py-2 rounded-xl bg-white hover:bg-[#F7F7F7] border border-[#929AAB]/40 text-xs font-semibold text-[#393E46] transition cursor-pointer"
+                className="px-4 py-2 rounded-xl bg-white border border-[#929AAB]/40 text-xs font-semibold cursor-pointer"
               >
                 Batalkan
               </button>
@@ -1863,9 +2074,9 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({ onNavigateToVault }) =
                   const target = pendingFormatChange;
                   setPendingFormatChange(null);
                   setExamMode(target);
-                  startNewSimulation(target);
+                  void startNewSimulation(target);
                 }}
-                className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold transition shadow-sm cursor-pointer"
+                className="px-4 py-2 rounded-xl bg-amber-600 text-white text-xs font-bold cursor-pointer"
               >
                 Ya, Mulai Sesi Baru
               </button>
@@ -1874,48 +2085,40 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({ onNavigateToVault }) =
         </div>
       )}
 
-      {/* 3. Modal Konfirmasi Kembali ke Lobi Ujian */}
+      {/* Exit To Lobby Guard Modal */}
       {showExitToLobbyModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-200">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
           <div className="w-full max-w-md bg-[#EEEEEE] border border-[#929AAB]/40 rounded-3xl p-6 shadow-2xl space-y-4 text-[#393E46]">
-            <div className="flex items-center gap-3 pb-3 border-b border-[#929AAB]/25">
-              <div className="w-10 h-10 rounded-xl bg-amber-100 border border-amber-300 text-amber-700 flex items-center justify-center shrink-0">
-                <AlertTriangle className="w-5 h-5" />
-              </div>
-              <div>
-                <h3 className="font-bold text-base text-[#393E46]">Kembali ke Lobi Ujian?</h3>
-                <p className="text-xs text-[#929AAB]">Sesi ujian Anda akan tersimpan otomatis</p>
-              </div>
-            </div>
-
-            <p className="text-xs text-[#393E46] leading-relaxed">
-              Jawaban yang telah Anda pilih dan sisa waktu ujian (<strong>{formatTime(secondsRemaining)}</strong>) tersimpan aman di browser Anda. Anda dapat melanjutkan pengerjaan kapan saja melalui kartu Lobi Ujian.
+            <h3 className="font-bold text-base">Kembali ke Lobi Ujian?</h3>
+            <p className="text-xs leading-relaxed">
+              Jawaban yang telah Anda pilih ({totalAnsweredCount} butir) dan sisa waktu (
+              <strong>{formatTime(secondsRemaining)}</strong>) akan langsung disimpan ke perangkat.
             </p>
-
-            <div className="pt-2 flex items-center justify-end gap-2.5">
+            <div className="flex items-center justify-end gap-2.5">
               <button
                 type="button"
                 onClick={() => setShowExitToLobbyModal(false)}
-                className="px-4 py-2 rounded-xl bg-white hover:bg-[#F7F7F7] border border-[#929AAB]/40 text-xs font-semibold text-[#393E46] transition cursor-pointer"
+                className="px-4 py-2 rounded-xl bg-white border border-[#929AAB]/40 text-xs font-semibold cursor-pointer"
               >
                 Lanjut Mengerjakan
               </button>
               <button
                 type="button"
                 onClick={() => {
+                  flushStateToDisk();
                   setShowExitToLobbyModal(false);
                   setExamPhase('lobby');
                   setSavedSessionInfo({
                     packageCode,
-                    answeredCount: Object.keys(answers).length,
+                    answeredCount: totalAnsweredCount,
                     totalCount: questions.length,
                     remainingSec: secondsRemaining,
                     examMode,
                   });
                 }}
-                className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold transition shadow-sm cursor-pointer"
+                className="px-4 py-2 rounded-xl bg-amber-600 text-white text-xs font-bold cursor-pointer"
               >
-                Simpan & Ke Lobi
+                Simpan &amp; Ke Lobi
               </button>
             </div>
           </div>
@@ -1923,14 +2126,14 @@ export const CbtExamView: React.FC<CbtExamViewProps> = ({ onNavigateToVault }) =
       )}
 
       {/* Socratic AI Mentor Modal */}
-      {(activeReviewQuestionForSocratic || currentQ) && (
+      {socraticTargetQuestion && (
         <SocraticModal
           isOpen={isSocraticOpen}
           onClose={() => {
             setIsSocraticOpen(false);
             setActiveReviewQuestionForSocratic(null);
           }}
-          question={activeReviewQuestionForSocratic || currentQ}
+          question={socraticTargetQuestion}
         />
       )}
     </div>

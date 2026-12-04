@@ -1,6 +1,7 @@
 'use client';
 
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import { apiClient, ApiError } from '../lib/api';
 
 export interface UserProfile {
   id: string;
@@ -8,9 +9,13 @@ export interface UserProfile {
   fullName: string;
   role?: 'STUDENT' | 'ADMIN' | 'MENTOR';
   tier?: 'FREE' | 'PRO' | 'B2B';
-  targetUniversity?: string;
-  targetMajor?: string;
-  token?: string;
+  targetUniversity?: string | null;
+  targetMajor?: string | null;
+}
+
+interface ActionResult {
+  success: boolean;
+  message?: string;
 }
 
 interface AuthContextType {
@@ -22,16 +27,35 @@ interface AuthContextType {
   isUpgradeModalOpen: boolean;
   openUpgradeModal: () => void;
   closeUpgradeModal: () => void;
-  upgradeToPro: (plan?: 'PRO' | 'B2B') => Promise<void>;
-  login: (email: string, password: string) => Promise<{ success: boolean; message?: string }>;
+  upgradeToPro: (plan?: 'PRO' | 'B2B') => Promise<ActionResult>;
+  login: (email: string, password: string) => Promise<ActionResult>;
   register: (
     fullName: string,
     email: string,
     password: string,
     targetUniversity?: string,
     targetMajor?: string
-  ) => Promise<{ success: boolean; message?: string }>;
-  logout: () => void;
+  ) => Promise<ActionResult>;
+  logout: () => Promise<void>;
+  refreshSession: () => Promise<void>;
+}
+
+const USER_LOCAL_STORAGE_KEYS = [
+  'apex_user',
+  'apex_last_exam_result',
+  'apex_last_evaluated_questions',
+  'apex_active_cbt_session',
+];
+
+function clearUserStorage(): void {
+  if (typeof window === 'undefined') return;
+  for (const key of USER_LOCAL_STORAGE_KEYS) {
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      // Ignore storage errors
+    }
+  }
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -42,57 +66,103 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [isUpgradeModalOpen, setIsUpgradeModalOpen] = useState(false);
 
-  // Load saved session on mount
-  useEffect(() => {
+  const refreshSession = useCallback(async () => {
     try {
-      const saved = localStorage.getItem('apex_user');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (!parsed.tier) {
-          parsed.tier = parsed.role === 'ADMIN' ? 'B2B' : 'FREE';
-        }
-        setUser(parsed);
+      const res = await apiClient<{ success: boolean; user: UserProfile }>('/api/auth/me');
+      if (res.success && res.user) {
+        setUser(res.user);
+      } else {
+        setUser(null);
       }
     } catch {
-      // Ignore parse error
+      setUser(null);
     } finally {
       setIsLoading(false);
     }
   }, []);
 
-  const upgradeToPro = async (plan: 'PRO' | 'B2B' = 'PRO') => {
-    if (!user) return;
-    const updatedUser: UserProfile = {
-      ...user,
-      tier: plan,
+  useEffect(() => {
+    let active = true;
+
+    async function initSession() {
+      try {
+        const res = await apiClient<{ success: boolean; user: UserProfile }>('/api/auth/me');
+        if (active && res.success && res.user) {
+          setUser(res.user);
+        }
+      } catch {
+        if (active) {
+          setUser(null);
+        }
+      } finally {
+        if (active) {
+          setIsLoading(false);
+        }
+      }
+    }
+
+    initSession();
+
+    const handleExpired = () => {
+      setUser(null);
     };
-    setUser(updatedUser);
-    localStorage.setItem('apex_user', JSON.stringify(updatedUser));
+    window.addEventListener('apex_auth_expired', handleExpired);
+
+    return () => {
+      active = false;
+      window.removeEventListener('apex_auth_expired', handleExpired);
+    };
+  }, []);
+
+  const upgradeToPro = async (plan: 'PRO' | 'B2B' = 'PRO'): Promise<ActionResult> => {
+    if (!user) {
+      return { success: false, message: 'Silakan masuk terlebih dahulu.' };
+    }
+    try {
+      const res = await apiClient<{ success: boolean; message?: string; user?: UserProfile }>(
+        '/api/auth/upgrade',
+        {
+          method: 'POST',
+          body: JSON.stringify({ tier: plan }),
+        }
+      );
+      if (res.success && res.user) {
+        setUser(res.user);
+        return { success: true, message: res.message };
+      }
+      return { success: false, message: res.message || 'Upgrade akun gagal.' };
+    } catch (err) {
+      const message =
+        err instanceof ApiError
+          ? err.message
+          : 'Gagal menghubungi server untuk memperbarui paket akun.';
+      return { success: false, message };
+    }
   };
 
-  const login = async (email: string, password: string) => {
+  const login = async (email: string, password: string): Promise<ActionResult> => {
     try {
-      const res = await fetch('http://localhost:4000/api/auth/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password }),
-      });
+      const data = await apiClient<{ success: boolean; user: UserProfile; message?: string }>(
+        '/api/auth/login',
+        {
+          method: 'POST',
+          body: JSON.stringify({ email, password }),
+        }
+      );
 
-      const data = await res.json();
-      if (res.ok && data.success) {
-        const userWithTier = {
-          ...data.user,
-          tier: data.user.tier || (data.user.role === 'ADMIN' ? 'B2B' : 'FREE'),
-          token: data.token,
-        };
-        setUser(userWithTier);
-        localStorage.setItem('apex_user', JSON.stringify(userWithTier));
+      if (data.success && data.user) {
+        clearUserStorage();
+        setUser(data.user);
         setIsAuthModalOpen(false);
         return { success: true };
       }
-      return { success: false, message: data.message || 'Login gagal' };
+      return { success: false, message: data.message || 'Login gagal.' };
     } catch (err) {
-      return { success: false, message: 'Koneksi ke backend gagal. Silakan periksa jaringan.' };
+      const message =
+        err instanceof ApiError
+          ? err.message
+          : 'Koneksi ke server gagal. Silakan periksa jaringan Anda.';
+      return { success: false, message };
     }
   };
 
@@ -102,47 +172,47 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     password: string,
     targetUniversity?: string,
     targetMajor?: string
-  ) => {
+  ): Promise<ActionResult> => {
     try {
-      const res = await fetch('http://localhost:4000/api/auth/register', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ fullName, email, password, targetUniversity, targetMajor }),
-      });
+      const data = await apiClient<{ success: boolean; user: UserProfile; message?: string }>(
+        '/api/auth/register',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            fullName,
+            email,
+            password,
+            targetUniversity,
+            targetMajor,
+          }),
+        }
+      );
 
-      const data = await res.json();
-      if (res.ok && data.success) {
-        const userWithTier = {
-          ...data.user,
-          tier: 'FREE' as const,
-          token: data.token,
-        };
-        setUser(userWithTier);
-        localStorage.setItem('apex_user', JSON.stringify(userWithTier));
+      if (data.success && data.user) {
+        clearUserStorage();
+        setUser(data.user);
         setIsAuthModalOpen(false);
         return { success: true };
       }
-      return { success: false, message: data.message || 'Registrasi gagal' };
+      return { success: false, message: data.message || 'Registrasi gagal.' };
     } catch (err) {
-      const newUser: UserProfile = {
-        id: `user-${Date.now()}`,
-        email,
-        fullName,
-        role: 'STUDENT',
-        tier: 'FREE',
-        targetUniversity: targetUniversity || 'Institut Teknologi Bandung',
-        targetMajor: targetMajor || 'Teknik Informatika',
-      };
-      setUser(newUser);
-      localStorage.setItem('apex_user', JSON.stringify(newUser));
-      setIsAuthModalOpen(false);
-      return { success: true };
+      const message =
+        err instanceof ApiError
+          ? err.message
+          : 'Koneksi ke server gagal. Registrasi tidak dapat diproses.';
+      return { success: false, message };
     }
   };
 
-  const logout = () => {
-    setUser(null);
-    localStorage.removeItem('apex_user');
+  const logout = async (): Promise<void> => {
+    try {
+      await apiClient('/api/auth/logout', { method: 'POST' });
+    } catch {
+      // Clear local state regardless of network status
+    } finally {
+      clearUserStorage();
+      setUser(null);
+    }
   };
 
   return (
@@ -160,6 +230,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         login,
         register,
         logout,
+        refreshSession,
       }}
     >
       {children}

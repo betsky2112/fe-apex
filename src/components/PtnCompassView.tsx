@@ -1,20 +1,19 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   Compass,
   GraduationCap,
-  TrendingUp,
-  AlertCircle,
   CheckCircle,
-  Award,
   Sparkles,
   Brain,
   Search,
-  Filter,
-  Check,
-  RotateCcw,
+  BookmarkCheck,
+  Trash2,
+  AlertCircle,
 } from 'lucide-react';
+import { apiClient, ApiError } from '../lib/api';
+import { useAuth } from '../context/AuthContext';
 
 interface PTNProgram {
   id: string;
@@ -27,6 +26,13 @@ interface PTNProgram {
   estimatedCutoff: number;
 }
 
+interface SavedPTNTarget {
+  id: string;
+  ptnProgramId: string;
+  preference: number;
+  ptnProgram: PTNProgram;
+}
+
 interface ProbabilityResult {
   passProbability: number;
   tier: 'SAFE' | 'TARGET' | 'AMBITIOUS';
@@ -35,58 +41,64 @@ interface ProbabilityResult {
   tierDescription: string;
 }
 
-// Situational RIASEC Question Definitions
 const RIASEC_QUESTIONS = [
   {
     key: 'realistic',
     title: 'Realistic (Praktikal & Keteknikan)',
-    scenario: 'Saya gemar merancang sistem kerja mesin, perangkat keras komputer, atau eksperimen laboratorium fisik.',
-    defaultScore: 3,
+    scenario:
+      'Saya gemar merancang sistem kerja mesin, perangkat keras komputer, atau eksperimen laboratorium fisik.',
   },
   {
     key: 'investigative',
     title: 'Investigative (Riset & Logika Sains)',
-    scenario: 'Saya antusias memecahkan teka-teki logika matematika, pemodelan data, dan analisis hipotesis ilmiah.',
-    defaultScore: 4,
+    scenario:
+      'Saya antusias memecahkan teka-teki logika matematika, pemodelan data, dan analisis hipotesis ilmiah.',
   },
   {
     key: 'artistic',
     title: 'Artistic (Kreativitas & Desain)',
-    scenario: 'Saya tertarik merancang arsitektur visual, menulis esai naratif kritis, fotografi, atau karya seni multimedia.',
-    defaultScore: 2,
+    scenario:
+      'Saya tertarik merancang arsitektur visual, menulis esai naratif kritis, fotografi, atau karya seni multimedia.',
   },
   {
     key: 'social',
     title: 'Social (Pelayanan & Edukasi)',
-    scenario: 'Saya menikmati mengajar materi belajar ke teman, konseling kesehatan/psikologi, dan berdiskusi sosial.',
-    defaultScore: 3,
+    scenario:
+      'Saya menikmati mengajar materi belajar ke teman, konseling kesehatan/psikologi, dan berdiskusi sosial.',
   },
   {
     key: 'enterprising',
     title: 'Enterprising (Kepemimpinan & Bisnis)',
-    scenario: 'Saya suka memimpin inisiatif proyek, debat diplomasi, manajemen organisasi, dan strategi wirausaha.',
-    defaultScore: 4,
+    scenario:
+      'Saya suka memimpin inisiatif proyek, debat diplomasi, manajemen organisasi, dan strategi wirausaha.',
   },
   {
     key: 'conventional',
     title: 'Conventional (Akurasi & Pengarsipan Data)',
-    scenario: 'Saya teliti dan cermat dalam menyusun alur kerja terstruktur, kalkulasi akuntansi, dan rekam data kuantitatif.',
-    defaultScore: 3,
+    scenario:
+      'Saya teliti dan cermat dalam menyusun alur kerja terstruktur, kalkulasi akuntansi, dan rekam data kuantitatif.',
   },
 ];
 
 export const PtnCompassView: React.FC = () => {
+  const { user, openAuthModal, openUpgradeModal } = useAuth();
   const [programs, setPrograms] = useState<PTNProgram[]>([]);
-  const [selectedProgramId, setSelectedProgramId] = useState<string>('ptn-001');
+  const [selectedProgramId, setSelectedProgramId] = useState<string>('');
   const [userScore, setUserScore] = useState<number>(685);
   const [cachedExamScore, setCachedExamScore] = useState<number | null>(null);
   const [probResult, setProbResult] = useState<ProbabilityResult | null>(null);
 
-  // Search & Filter state
+  const [savedTargets, setSavedTargets] = useState<SavedPTNTarget[]>([]);
+  const [selectedPref, setSelectedPref] = useState<number>(1);
+  const [targetFeedback, setTargetFeedback] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
+  const [isSavingTarget, setIsSavingTarget] = useState(false);
+
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [categoryFilter, setCategoryFilter] = useState<'ALL' | 'SAINTEK' | 'SOSHUM'>('ALL');
 
-  // RIASEC Assessment States
   const [riasecRatings, setRiasecRatings] = useState<Record<string, number>>({
     realistic: 3,
     investigative: 4,
@@ -100,63 +112,129 @@ export const PtnCompassView: React.FC = () => {
     topTraits: string[];
     suggestedMajors: string[];
   } | null>(null);
+  const [riasecError, setRiasecError] = useState<string | null>(null);
 
-  // 1. Fetch PTN Programs & Sync Score with Latest CBT Exam
-  useEffect(() => {
+  const fetchSavedTargets = useCallback(async () => {
+    if (!user) return;
     try {
-      const stored = localStorage.getItem('apex_last_exam_result');
-      if (stored) {
-        const parsed = JSON.parse(stored);
-        if (parsed.totalIrtScore && typeof parsed.totalIrtScore === 'number') {
-          setUserScore(parsed.totalIrtScore);
-          setCachedExamScore(parsed.totalIrtScore);
+      const data = await apiClient<{ success: boolean; targets: SavedPTNTarget[] }>(
+        '/api/ptn/target'
+      );
+      setSavedTargets(data.targets || []);
+    } catch {
+      // Ignore if unauthenticated or offline
+    }
+  }, [user]);
+
+  const fetchSavedRiasec = useCallback(async () => {
+    if (!user) return;
+    try {
+      const data = await apiClient<{
+        success: boolean;
+        result: {
+          scores: Record<string, number>;
+          primaryCode: string;
+          topTraits: string[];
+          suggestedMajors: string[];
+        } | null;
+      }>('/api/ptn/riasec');
+      if (data.result) {
+        setRiasecResult({
+          primaryCode: data.result.primaryCode,
+          topTraits: data.result.topTraits,
+          suggestedMajors: data.result.suggestedMajors,
+        });
+        if (data.result.scores) {
+          setRiasecRatings({
+            realistic: Math.max(1, Math.min(5, Math.round((data.result.scores.realistic ?? 60) / 20))),
+            investigative: Math.max(1, Math.min(5, Math.round((data.result.scores.investigative ?? 60) / 20))),
+            artistic: Math.max(1, Math.min(5, Math.round((data.result.scores.artistic ?? 60) / 20))),
+            social: Math.max(1, Math.min(5, Math.round((data.result.scores.social ?? 60) / 20))),
+            enterprising: Math.max(1, Math.min(5, Math.round((data.result.scores.enterprising ?? 60) / 20))),
+            conventional: Math.max(1, Math.min(5, Math.round((data.result.scores.conventional ?? 60) / 20))),
+          });
         }
       }
     } catch {
-      // Ignore parse error
+      // Ignore
     }
+  }, [user]);
 
-    const handleExamCompleted = (e: any) => {
-      if (e.detail?.totalIrtScore) {
-        setUserScore(e.detail.totalIrtScore);
-        setCachedExamScore(e.detail.totalIrtScore);
+  useEffect(() => {
+    let active = true;
+
+    const loadInitial = async () => {
+      try {
+        const stored = localStorage.getItem('apex_last_exam_result');
+        if (stored) {
+          const parsed = JSON.parse(stored) as { totalIrtScore?: number };
+          if (parsed.totalIrtScore && typeof parsed.totalIrtScore === 'number') {
+            setUserScore(parsed.totalIrtScore);
+            setCachedExamScore(parsed.totalIrtScore);
+          }
+        }
+      } catch {
+        // Ignore parse error
+      }
+
+      try {
+        const data = await apiClient<{ success: boolean; programs: PTNProgram[] }>(
+          '/api/ptn/programs'
+        );
+        if (active && data.programs) {
+          setPrograms(data.programs);
+          if (data.programs.length > 0) {
+            setSelectedProgramId((prev) => prev || data.programs[0].id);
+          }
+        }
+      } catch {
+        // Ignore
+      }
+    };
+
+    void loadInitial();
+
+    const handleExamCompleted = (e: Event) => {
+      const customEvent = e as CustomEvent<{ totalIrtScore?: number }>;
+      if (customEvent.detail?.totalIrtScore) {
+        setUserScore(customEvent.detail.totalIrtScore);
+        setCachedExamScore(customEvent.detail.totalIrtScore);
       }
     };
     window.addEventListener('apex_exam_completed', handleExamCompleted);
 
-    async function fetchPrograms() {
-      try {
-        const res = await fetch('http://localhost:4000/api/ptn/programs');
-        if (res.ok) {
-          const data = await res.json();
-          setPrograms(data.programs || []);
-        }
-      } catch {
-        console.warn('Backend unavailable for PTN programs.');
-      }
-    }
-    fetchPrograms();
-
     return () => {
+      active = false;
       window.removeEventListener('apex_exam_completed', handleExamCompleted);
     };
   }, []);
 
-  // 2. Compute Probability when score or program changes
   useEffect(() => {
+    const timer = setTimeout(() => {
+      if (user) {
+        void fetchSavedTargets();
+        void fetchSavedRiasec();
+      }
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [user, fetchSavedTargets, fetchSavedRiasec]);
+
+  useEffect(() => {
+    let active = true;
     async function calculate() {
       if (!selectedProgramId) return;
       try {
-        const res = await fetch('http://localhost:4000/api/ptn/calculate-probability', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            userAverageIrtScore: userScore,
-            ptnProgramId: selectedProgramId,
-          }),
-        });
-        if (res.ok) {
-          const data = await res.json();
+        const data = await apiClient<ProbabilityResult & { success: boolean }>(
+          '/api/ptn/calculate-probability',
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              userAverageIrtScore: userScore,
+              ptnProgramId: selectedProgramId,
+            }),
+          }
+        );
+        if (active) {
           setProbResult({
             passProbability: data.passProbability,
             tier: data.tier,
@@ -166,36 +244,92 @@ export const PtnCompassView: React.FC = () => {
           });
         }
       } catch {
-        console.warn('Backend unavailable for probability calculation.');
+        // Ignore transient calculation failure
       }
     }
-    calculate();
+    void calculate();
+    return () => {
+      active = false;
+    };
   }, [selectedProgramId, userScore]);
 
-  // 3. Evaluate RIASEC Holland Assessment
-  const handleEvaluateRiasec = async () => {
+  const handleSaveTarget = async () => {
+    if (!user) {
+      openAuthModal();
+      return;
+    }
+    if (!selectedProgramId) return;
+    setIsSavingTarget(true);
+    setTargetFeedback(null);
     try {
-      // Convert Likert scale (1-5) to 0-100 percentage
+      await apiClient('/api/ptn/target', {
+        method: 'POST',
+        body: JSON.stringify({
+          ptnProgramId: selectedProgramId,
+          preference: selectedPref,
+        }),
+      });
+      await fetchSavedTargets();
+      setTargetFeedback({
+        type: 'success',
+        message: `Berhasil menyimpan Pilihan ${selectedPref}!`,
+      });
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 403 && user.tier === 'FREE') {
+        openUpgradeModal();
+      }
+      setTargetFeedback({
+        type: 'error',
+        message: err instanceof ApiError ? err.message : 'Gagal menyimpan target prodi.',
+      });
+    } finally {
+      setIsSavingTarget(false);
+    }
+  };
+
+  const handleDeleteTarget = async (ptnProgramId: string) => {
+    try {
+      await apiClient('/api/ptn/target', {
+        method: 'DELETE',
+        params: { ptnProgramId },
+      });
+      await fetchSavedTargets();
+    } catch {
+      // Ignore
+    }
+  };
+
+  const handleEvaluateRiasec = async () => {
+    if (!user) {
+      openAuthModal();
+      return;
+    }
+    setRiasecError(null);
+    try {
       const riasecPercentages = Object.fromEntries(
         Object.entries(riasecRatings).map(([k, v]) => [k, Math.round((v / 5) * 100)])
       );
 
-      const res = await fetch('http://localhost:4000/api/ptn/riasec', {
+      const data = await apiClient<{
+        success: boolean;
+        result: {
+          primaryCode: string;
+          topTraits: string[];
+          suggestedMajors: string[];
+        };
+      }>('/api/ptn/riasec', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(riasecPercentages),
       });
-      if (res.ok) {
-        const data = await res.json();
-        setRiasecResult(data.result);
-      }
-    } catch {
-      alert('Gagal mengevaluasi psikometrik.');
+      setRiasecResult(data.result);
+    } catch (err) {
+      setRiasecError(
+        err instanceof ApiError ? err.message : 'Gagal mengevaluasi psikometrik.'
+      );
     }
   };
 
-  // Filter programs based on search and category
-  const filteredPrograms = programs.filter(p => {
+  const filteredPrograms = programs.filter((p) => {
     const matchesSearch =
       p.universityName.toLowerCase().includes(searchQuery.toLowerCase()) ||
       p.programName.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -205,31 +339,34 @@ export const PtnCompassView: React.FC = () => {
     return matchesSearch && matchesCategory;
   });
 
-  const selectedProgram = programs.find(p => p.id === selectedProgramId) || filteredPrograms[0];
+  const selectedProgram =
+    programs.find((p) => p.id === selectedProgramId) || filteredPrograms[0];
 
   return (
     <div className="max-w-6xl mx-auto py-8 px-4 sm:px-6 lg:px-8 space-y-8">
       {/* Header */}
       <div>
         <div className="flex items-center gap-2">
-          <div className="w-8 h-8 rounded-lg bg-indigo-600/20 border border-indigo-500/30 flex items-center justify-center text-indigo-400">
+          <div className="w-8 h-8 rounded-lg bg-indigo-100 border border-indigo-200 flex items-center justify-center text-indigo-700">
             <Compass className="w-5 h-5" />
           </div>
-          <h2 className="text-2xl font-bold text-[#393E46]">Kompas Strategis PTN & Prediksi Penerimaan</h2>
+          <h2 className="text-2xl font-bold text-[#393E46]">
+            Kompas Strategis PTN &amp; Prediksi Penerimaan
+          </h2>
         </div>
-        <p className="text-sm text-slate-400 mt-1">
+        <p className="text-sm text-[#7A8290] mt-1">
           Model probabilitas sigmoid terkalibrasi skor IRT aktual, daya tampung, rasio peminat, dan profil minat bakat Holland (RIASEC)
         </p>
       </div>
 
-      {/* Main Grid: Probability Simulator (Left 2 cols) + RIASEC Profiler (Right 1 col) */}
+      {/* Main Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
         {/* Left 2 Cols: Acceptance Probability Simulator */}
         <div className="lg:col-span-2 space-y-6">
-          <div className="glass-panel rounded-2xl p-6 sm:p-8 border border-slate-800 glow-primary">
+          <div className="bg-white rounded-2xl p-6 sm:p-8 border border-[#929AAB]/30 shadow-sm">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
-              <h3 className="font-semibold text-base text-slate-200 flex items-center gap-2">
-                <GraduationCap className="w-5 h-5 text-indigo-400" /> Kalibrasi Target Program Studi
+              <h3 className="font-semibold text-base text-[#393E46] flex items-center gap-2">
+                <GraduationCap className="w-5 h-5 text-indigo-600" /> Kalibrasi Target Program Studi
               </h3>
 
               {cachedExamScore && (
@@ -244,31 +381,30 @@ export const PtnCompassView: React.FC = () => {
               )}
             </div>
 
-            {/* University & Program Explorer with Search & Category Filter */}
             <div className="space-y-4 mb-6">
               {/* Search & Filter Bar */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 <div className="sm:col-span-2 relative">
-                  <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
+                  <Search className="w-4 h-4 text-[#929AAB] absolute left-3.5 top-3" />
                   <input
                     type="text"
                     value={searchQuery}
-                    onChange={e => setSearchQuery(e.target.value)}
+                    onChange={(e) => setSearchQuery(e.target.value)}
                     placeholder="Cari universitas atau jurusan (misal: UI, Informatika, Kedokteran)..."
-                    className="w-full bg-slate-900 border border-slate-700 rounded-xl pl-10 pr-3.5 py-2.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-indigo-500 transition"
+                    className="w-full bg-[#F7F7F7] border border-[#929AAB]/40 rounded-xl pl-10 pr-3.5 py-2.5 text-xs text-[#393E46] placeholder-[#929AAB] focus:outline-none focus:border-indigo-500 transition"
                   />
                 </div>
 
-                <div className="inline-flex rounded-xl bg-slate-900 border border-slate-800 p-1">
-                  {(['ALL', 'SAINTEK', 'SOSHUM'] as const).map(cat => (
+                <div className="inline-flex rounded-xl bg-[#EEEEEE] border border-[#929AAB]/30 p-1">
+                  {(['ALL', 'SAINTEK', 'SOSHUM'] as const).map((cat) => (
                     <button
                       key={cat}
                       type="button"
                       onClick={() => setCategoryFilter(cat)}
                       className={`flex-1 py-1.5 text-[11px] font-semibold rounded-lg transition cursor-pointer ${
                         categoryFilter === cat
-                          ? 'bg-indigo-600 text-white shadow-sm'
-                          : 'text-slate-400 hover:text-white'
+                          ? 'bg-[#393E46] text-white shadow-sm'
+                          : 'text-[#7A8290] hover:text-[#393E46]'
                       }`}
                     >
                       {cat === 'ALL' ? 'Semua' : cat}
@@ -279,16 +415,16 @@ export const PtnCompassView: React.FC = () => {
 
               {/* Selector */}
               <div>
-                <label className="block text-xs font-medium text-slate-400 mb-1.5">
+                <label className="block text-xs font-medium text-[#7A8290] mb-1.5">
                   Pilih Program Studi PTN Impian ({filteredPrograms.length} jurusan ditemukan):
                 </label>
                 <select
                   value={selectedProgram?.id || selectedProgramId}
-                  onChange={e => setSelectedProgramId(e.target.value)}
-                  className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-3 text-sm text-slate-200 focus:outline-none focus:border-indigo-500 cursor-pointer"
+                  onChange={(e) => setSelectedProgramId(e.target.value)}
+                  className="w-full bg-[#F7F7F7] border border-[#929AAB]/40 rounded-xl px-4 py-3 text-sm text-[#393E46] focus:outline-none focus:border-indigo-500 cursor-pointer"
                 >
                   {filteredPrograms.length > 0 ? (
-                    filteredPrograms.map(p => (
+                    filteredPrograms.map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.universityName} — {p.programName} ({p.category}) [Cutoff: {p.estimatedCutoff}]
                       </option>
@@ -301,29 +437,68 @@ export const PtnCompassView: React.FC = () => {
 
               {/* Program Meta Chips */}
               {selectedProgram && (
-                <div className="grid grid-cols-3 gap-3 bg-slate-900/60 p-3.5 rounded-xl border border-slate-800 text-xs">
+                <div className="grid grid-cols-3 gap-3 bg-[#EEEEEE] p-3.5 rounded-xl border border-[#929AAB]/25 text-xs">
                   <div>
-                    <span className="text-slate-500 block">Daya Tampung</span>
-                    <strong className="text-slate-200">{selectedProgram.quota} Kursi</strong>
+                    <span className="text-[#7A8290] block">Daya Tampung</span>
+                    <strong className="text-[#393E46]">{selectedProgram.quota} Kursi</strong>
                   </div>
                   <div>
-                    <span className="text-slate-500 block">Peminat</span>
-                    <strong className="text-slate-200">{selectedProgram.applicantCount} Siswa</strong>
+                    <span className="text-[#7A8290] block">Peminat</span>
+                    <strong className="text-[#393E46]">{selectedProgram.applicantCount} Siswa</strong>
                   </div>
                   <div>
-                    <span className="text-slate-500 block">Passing Cutoff</span>
-                    <strong className="text-indigo-400">{selectedProgram.estimatedCutoff} Poin</strong>
+                    <span className="text-[#7A8290] block">Passing Cutoff</span>
+                    <strong className="text-indigo-700">{selectedProgram.estimatedCutoff} Poin</strong>
                   </div>
                 </div>
               )}
 
+              {/* Save to PTN Target Choices */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3.5 rounded-xl bg-indigo-50/60 border border-indigo-200">
+                <div className="flex items-center gap-2 text-xs">
+                  <BookmarkCheck className="w-4 h-4 text-indigo-600 shrink-0" />
+                  <span className="font-semibold text-[#393E46]">Simpan sebagai:</span>
+                  <select
+                    value={selectedPref}
+                    onChange={(e) => setSelectedPref(parseInt(e.target.value, 10))}
+                    className="bg-white border border-indigo-200 rounded-lg px-2 py-1 text-xs font-semibold text-[#393E46]"
+                  >
+                    <option value={1}>Pilihan 1</option>
+                    <option value={2}>Pilihan 2</option>
+                    <option value={3}>Pilihan 3</option>
+                    <option value={4}>Pilihan 4</option>
+                  </select>
+                </div>
+                <button
+                  type="button"
+                  disabled={isSavingTarget || !selectedProgram}
+                  onClick={() => void handleSaveTarget()}
+                  className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-bold transition cursor-pointer shadow-sm"
+                >
+                  {isSavingTarget ? 'Menyimpan...' : 'Simpan Target Prodi'}
+                </button>
+              </div>
+
+              {targetFeedback && (
+                <div
+                  className={`p-3 rounded-xl text-xs font-medium flex items-center gap-2 ${
+                    targetFeedback.type === 'success'
+                      ? 'bg-emerald-50 border border-emerald-300 text-emerald-800'
+                      : 'bg-rose-50 border border-rose-300 text-rose-800'
+                  }`}
+                >
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{targetFeedback.message}</span>
+                </div>
+              )}
+
               {/* Score Slider */}
-              <div className="pt-4 border-t border-slate-800">
+              <div className="pt-4 border-t border-[#929AAB]/25">
                 <div className="flex items-center justify-between mb-2">
-                  <label className="text-xs font-medium text-slate-400">
+                  <label className="text-xs font-medium text-[#7A8290]">
                     Rata-rata Skor IRT Simulasi Anda:
                   </label>
-                  <span className="text-xl font-bold font-mono text-cyan-300">
+                  <span className="text-xl font-bold font-mono text-indigo-700">
                     {userScore} Poin
                   </span>
                 </div>
@@ -333,10 +508,10 @@ export const PtnCompassView: React.FC = () => {
                   max="850"
                   step="5"
                   value={userScore}
-                  onChange={e => setUserScore(parseInt(e.target.value, 10))}
-                  className="w-full accent-indigo-500 cursor-pointer"
+                  onChange={(e) => setUserScore(parseInt(e.target.value, 10))}
+                  className="w-full accent-indigo-600 cursor-pointer"
                 />
-                <div className="flex justify-between text-[10px] text-slate-500 font-mono mt-1">
+                <div className="flex justify-between text-[10px] text-[#7A8290] font-mono mt-1">
                   <span>400 (Baseline)</span>
                   <span>550 (Rata-rata Nasional)</span>
                   <span>700 (Klaster 1)</span>
@@ -350,10 +525,10 @@ export const PtnCompassView: React.FC = () => {
               <div
                 className={`p-6 rounded-2xl border transition-all ${
                   probResult.tier === 'SAFE'
-                    ? 'bg-emerald-950/30 border-emerald-500/50 glow-success'
+                    ? 'bg-emerald-50 border-emerald-300'
                     : probResult.tier === 'TARGET'
-                    ? 'bg-indigo-950/30 border-indigo-500/50 glow-primary'
-                    : 'bg-amber-950/30 border-amber-500/50'
+                    ? 'bg-indigo-50 border-indigo-300'
+                    : 'bg-amber-50 border-amber-300'
                 }`}
               >
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -361,10 +536,10 @@ export const PtnCompassView: React.FC = () => {
                     <span
                       className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wider ${
                         probResult.tier === 'SAFE'
-                          ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
+                          ? 'bg-emerald-200/80 text-emerald-900 border border-emerald-400'
                           : probResult.tier === 'TARGET'
-                          ? 'bg-indigo-500/20 text-indigo-300 border border-indigo-500/30'
-                          : 'bg-amber-500/20 text-amber-400 border border-amber-500/30'
+                          ? 'bg-indigo-200/80 text-indigo-900 border border-indigo-400'
+                          : 'bg-amber-200/80 text-amber-900 border border-amber-400'
                       }`}
                     >
                       {probResult.tier === 'SAFE' && <CheckCircle className="w-3.5 h-3.5" />}
@@ -374,21 +549,24 @@ export const PtnCompassView: React.FC = () => {
                     <h4 className="text-xl font-bold text-[#393E46] mt-2">
                       Peluang Lolos: {(probResult.passProbability * 100).toFixed(1)}%
                     </h4>
-                    <p className="text-xs text-slate-300 mt-1 max-w-md">
+                    <p className="text-xs text-[#393E46]/80 mt-1 max-w-md">
                       {probResult.tierDescription}
                     </p>
                   </div>
 
-                  <div className="text-right sm:border-l sm:border-slate-800 sm:pl-6 space-y-1 font-mono text-xs">
-                    <div className="text-slate-400">
+                  <div className="text-right sm:border-l sm:border-[#929AAB]/30 sm:pl-6 space-y-1 font-mono text-xs">
+                    <div className="text-[#393E46]">
                       Safety Delta:{' '}
                       <strong
-                        className={probResult.scoreDelta >= 0 ? 'text-emerald-400' : 'text-red-400'}
+                        className={probResult.scoreDelta >= 0 ? 'text-emerald-700' : 'text-rose-700'}
                       >
-                        {probResult.scoreDelta >= 0 ? `+${probResult.scoreDelta}` : probResult.scoreDelta} Poin
+                        {probResult.scoreDelta >= 0
+                          ? `+${probResult.scoreDelta}`
+                          : probResult.scoreDelta}{' '}
+                        Poin
                       </strong>
                     </div>
-                    <div className="text-slate-400">
+                    <div className="text-[#393E46]">
                       Rasio Keketatan: <strong>1 : {probResult.competitionRatio}</strong>
                     </div>
                   </div>
@@ -396,40 +574,89 @@ export const PtnCompassView: React.FC = () => {
               </div>
             )}
           </div>
+
+          {/* Saved Targets Card */}
+          {user && (
+            <div className="bg-white rounded-2xl p-6 border border-[#929AAB]/30 shadow-sm">
+              <h3 className="font-semibold text-sm text-[#393E46] mb-3 flex items-center gap-2">
+                <BookmarkCheck className="w-4 h-4 text-indigo-600" /> Formasi Target PTN Tersimpan (
+                {savedTargets.length}/{user.tier === 'FREE' && user.role !== 'ADMIN' ? 1 : 4})
+              </h3>
+              {savedTargets.length > 0 ? (
+                <div className="space-y-2.5">
+                  {savedTargets.map((t) => (
+                    <div
+                      key={t.id}
+                      className="p-3 rounded-xl bg-[#F7F7F7] border border-[#929AAB]/25 flex items-center justify-between gap-3 text-xs"
+                    >
+                      <div>
+                        <span className="px-2 py-0.5 rounded bg-indigo-100 text-indigo-800 font-bold text-[10px] mr-2">
+                          Pilihan {t.preference}
+                        </span>
+                        <strong className="text-[#393E46]">{t.ptnProgram.universityName}</strong>
+                        <span className="text-[#7A8290]"> — {t.ptnProgram.programName}</span>
+                        <span className="text-[11px] font-mono text-indigo-700 ml-2">
+                          (Cutoff: {t.ptnProgram.estimatedCutoff})
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteTarget(t.ptnProgramId)}
+                        className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 cursor-pointer"
+                        title="Hapus target"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-xs text-[#7A8290]">
+                  Belum ada target prodi PTN yang disimpan. Pilih prodi di atas lalu klik Simpan Target Prodi.
+                </p>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Right Col: Holland RIASEC Psychometric Situational Questionnaire */}
         <div className="space-y-6">
-          <div className="glass-panel rounded-2xl p-6 border border-slate-800">
-            <h3 className="font-semibold text-base text-slate-200 mb-1 flex items-center gap-2">
-              <Brain className="w-5 h-5 text-cyan-400" /> Kuesioner Minat Bakat RIASEC
+          <div className="bg-white rounded-2xl p-6 border border-[#929AAB]/30 shadow-sm">
+            <h3 className="font-semibold text-base text-[#393E46] mb-1 flex items-center gap-2">
+              <Brain className="w-5 h-5 text-cyan-700" /> Kuesioner Minat Bakat RIASEC
             </h3>
-            <p className="text-xs text-slate-400 mb-4">
-              Jawab 6 situasi aktivitas berikut (1 = Sangat Tidak Suka $\rightarrow$ 5 = Sangat Tertarik)
+            <p className="text-xs text-[#7A8290] mb-4">
+              Jawab 6 situasi aktivitas berikut (1 = Sangat Tidak Suka → 5 = Sangat Tertarik)
             </p>
 
             <div className="space-y-4 mb-6">
-              {RIASEC_QUESTIONS.map(q => {
+              {RIASEC_QUESTIONS.map((q) => {
                 const currentRating = riasecRatings[q.key] || 3;
                 return (
-                  <div key={q.key} className="p-3 bg-slate-900/60 rounded-xl border border-slate-800/80 space-y-2">
+                  <div
+                    key={q.key}
+                    className="p-3 bg-[#F7F7F7] rounded-xl border border-[#929AAB]/25 space-y-2"
+                  >
                     <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold text-slate-200">{q.title}</span>
-                      <span className="font-mono text-xs text-cyan-400 font-bold">{currentRating}/5</span>
+                      <span className="text-xs font-bold text-[#393E46]">{q.title}</span>
+                      <span className="font-mono text-xs text-cyan-700 font-bold">
+                        {currentRating}/5
+                      </span>
                     </div>
-                    <p className="text-[11px] text-slate-400 leading-relaxed">{q.scenario}</p>
+                    <p className="text-[11px] text-[#7A8290] leading-relaxed">{q.scenario}</p>
 
-                    {/* 5-Level Likert Pills */}
                     <div className="grid grid-cols-5 gap-1 pt-1">
-                      {[1, 2, 3, 4, 5].map(val => (
+                      {[1, 2, 3, 4, 5].map((val) => (
                         <button
                           key={val}
                           type="button"
-                          onClick={() => setRiasecRatings(prev => ({ ...prev, [q.key]: val }))}
+                          onClick={() =>
+                            setRiasecRatings((prev) => ({ ...prev, [q.key]: val }))
+                          }
                           className={`py-1 text-center rounded-lg text-[10px] font-bold transition cursor-pointer ${
                             currentRating === val
-                              ? 'bg-cyan-600 text-white shadow-sm ring-1 ring-cyan-400'
-                              : 'bg-slate-800 text-slate-400 hover:bg-slate-700 hover:text-slate-200'
+                              ? 'bg-cyan-700 text-white shadow-sm'
+                              : 'bg-[#EEEEEE] text-[#393E46] hover:bg-[#E0E0E0]'
                           }`}
                         >
                           {val}
@@ -441,34 +668,42 @@ export const PtnCompassView: React.FC = () => {
               })}
             </div>
 
+            {riasecError && (
+              <div className="mb-3 p-2.5 rounded-xl bg-rose-50 border border-rose-300 text-rose-800 text-xs">
+                {riasecError}
+              </div>
+            )}
+
             <button
-              onClick={handleEvaluateRiasec}
-              className="w-full py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold transition flex items-center justify-center gap-2 shadow-md shadow-cyan-600/30 cursor-pointer"
+              type="button"
+              onClick={() => void handleEvaluateRiasec()}
+              className="w-full py-2.5 rounded-xl bg-cyan-700 hover:bg-cyan-800 text-white text-xs font-semibold transition flex items-center justify-center gap-2 shadow-md cursor-pointer"
             >
-              <Sparkles className="w-4 h-4" /> Analisis Kode Holland & Rekomendasi Jurusan
+              <Sparkles className="w-4 h-4" /> Analisis Kode Holland &amp; Rekomendasi Jurusan
             </button>
 
-            {/* Results */}
             {riasecResult && (
-              <div className="mt-5 p-4 bg-slate-900/90 border border-cyan-500/30 rounded-xl animate-in fade-in space-y-2.5">
+              <div className="mt-5 p-4 bg-cyan-50 border border-cyan-300 rounded-xl animate-in fade-in space-y-2.5">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs text-slate-400">Kode Holland Dominan:</span>
-                  <span className="font-mono text-base font-extrabold text-cyan-300">
+                  <span className="text-xs text-[#393E46] font-medium">
+                    Kode Holland Dominan:
+                  </span>
+                  <span className="font-mono text-base font-extrabold text-cyan-800">
                     {riasecResult.primaryCode}
                   </span>
                 </div>
-                <div className="text-[11px] text-slate-400">
+                <div className="text-[11px] text-[#393E46]">
                   Karakter: {riasecResult.topTraits.join(', ')}
                 </div>
-                <div className="pt-2 border-t border-slate-800">
-                  <span className="text-[11px] font-semibold text-slate-300 block mb-1.5">
+                <div className="pt-2 border-t border-cyan-200">
+                  <span className="text-[11px] font-semibold text-[#393E46] block mb-1.5">
                     Rekomendasi Jurusan PTN:
                   </span>
                   <div className="flex flex-wrap gap-1.5">
-                    {riasecResult.suggestedMajors.map(major => (
+                    {riasecResult.suggestedMajors.map((major) => (
                       <span
                         key={major}
-                        className="px-2 py-0.5 rounded-md bg-cyan-950/60 border border-cyan-800/50 text-cyan-300 text-[10px]"
+                        className="px-2 py-0.5 rounded-md bg-white border border-cyan-300 text-cyan-900 text-[10px] font-semibold"
                       >
                         {major}
                       </span>

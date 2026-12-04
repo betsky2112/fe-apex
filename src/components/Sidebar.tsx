@@ -44,7 +44,6 @@ interface SidebarProps {
 export const Sidebar: React.FC<SidebarProps> = ({
   activeTab,
   onSelectTab,
-  serverOnline,
   isCollapsed,
   onToggleCollapse,
   isMobileOpen,

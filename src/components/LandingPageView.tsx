@@ -9,21 +9,10 @@ import {
   Zap,
   Brain,
   Compass,
-  BookOpen,
   BarChart3,
-  Award,
-  Users,
   ChevronRight,
-  Lock,
-  Clock,
-  Target,
-  Star,
-  Layers,
-  Check,
   ExternalLink,
   Flame,
-  HelpCircle,
-  TrendingUp,
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
@@ -37,14 +26,6 @@ const ROTATING_PHRASES = [
   { text: 'Buku Dosa Anti-Lupa FSRS', gradient: 'from-amber-600 via-orange-600 to-amber-700' },
   { text: 'AI Socratic Mentor Otonom', gradient: 'from-cyan-600 via-teal-600 to-cyan-700' },
   { text: 'Kompas Peluang Sigmoid', gradient: 'from-emerald-600 via-green-600 to-emerald-700' },
-];
-
-const SOCIAL_ACTIVITIES = [
-  { user: 'Sarah M.', school: 'SMAN 8 Jakarta', action: 'Selesai Sprint KPU', delta: '+42 Poin IRT', time: '2 menit lalu', tagColor: 'bg-emerald-100 text-emerald-800' },
-  { user: 'Nathan R.', school: 'Pejuang Mandiri', action: 'Review 3 kartu Buku Dosa FSRS', delta: 'Retensi 92%', time: 'Baru saja', tagColor: 'bg-amber-100 text-amber-800' },
-  { user: 'Dimas A.', school: 'SMAN 3 Bandung', action: 'Aktivasi Paket Pro Pejuang', delta: '👑 Member Pro', time: '4 menit lalu', tagColor: 'bg-indigo-100 text-indigo-800' },
-  { user: 'Clara T.', school: 'SMAN 1 Surabaya', action: 'Simulasi Akbar 54 Soal', delta: 'Skor 728', time: '6 menit lalu', tagColor: 'bg-purple-100 text-purple-800' },
-  { user: 'Farhan K.', school: 'SMA Labschool', action: 'Cek Peluang STEI ITB', delta: 'Tier Realistis', time: '1 menit lalu', tagColor: 'bg-cyan-100 text-cyan-800' },
 ];
 
 const NAV_ITEMS = [
@@ -112,8 +93,6 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({ onEnterDashboa
 
   // Animation & Interactive Hook States
   const [phraseIndex, setPhraseIndex] = useState(0);
-  const [activityIdx, setActivityIdx] = useState(0);
-  const [isActivityDismissed, setIsActivityDismissed] = useState(false);
   const [demoSelected, setDemoSelected] = useState<string | null>(null);
   const [demoRevealed, setDemoRevealed] = useState<boolean>(false);
   const [demoScore, setDemoScore] = useState(0);
@@ -126,28 +105,20 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({ onEnterDashboa
     return () => clearInterval(timer);
   }, []);
 
-  // 2. Rotating social proof activity ticker (5.2 seconds)
-  useEffect(() => {
-    const timer = setInterval(() => {
-      setActivityIdx(prev => (prev + 1) % SOCIAL_ACTIVITIES.length);
-    }, 5200);
-    return () => clearInterval(timer);
-  }, []);
-
-  // 3. Score Counter Animation on picking demo option
+  // 2. Score Counter Animation on picking demo option
   const handlePickDemoOption = (optId: string) => {
     setDemoSelected(optId);
     setDemoRevealed(true);
     if (optId === 'B') {
-      let start = 0;
       const target = 710;
       const duration = 750;
-      const startTime = performance.now();
-      const updateCounter = (currentTime: number) => {
-        const elapsed = currentTime - startTime;
+      let startTime: number | null = null;
+      const updateCounter = (now: number) => {
+        if (startTime === null) startTime = now;
+        const elapsed = now - startTime;
         const progress = Math.min(elapsed / duration, 1);
         const easeOut = 1 - Math.pow(1 - progress, 3);
-        const currentScore = Math.round(start + (target - start) * easeOut);
+        const currentScore = Math.round(target * easeOut);
         setDemoScore(currentScore);
         if (progress < 1) {
           requestAnimationFrame(updateCounter);
@@ -669,11 +640,11 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({ onEnterDashboa
                   <div className="space-y-2 text-xs">
                     <div className="p-2.5 rounded-xl bg-white border border-[#929AAB]/20 text-[#393E46]">
                       <span className="text-[10px] font-bold text-indigo-600 block mb-0.5">Socratic AI:</span>
-                      "Pada soal nomor 12 ini, apa yang terjadi pada nilai rata-rata jika data terkecil dibuang?"
+                      &ldquo;Pada soal nomor 12 ini, apa yang terjadi pada nilai rata-rata jika data terkecil dibuang?&rdquo;
                     </div>
                     <div className="p-2.5 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-900 ml-4">
                       <span className="text-[10px] font-bold text-indigo-700 block mb-0.5">Siswa:</span>
-                      "Nilai rata-rata barunya pasti bertambah besar!"
+                      &ldquo;Nilai rata-rata barunya pasti bertambah besar!&rdquo;
                     </div>
                   </div>
                 </div>
@@ -708,7 +679,7 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({ onEnterDashboa
             4 Pilar Ilmiah yang Membedakan Kami dari Bimbel Biasa
           </h2>
           <p className="text-sm text-[#929AAB] mt-3 leading-relaxed">
-            Setiap fitur dirancang berdasarkan riset ilmu kognitif (*cognitive science*) dan psikometri resmi UTBK untuk memastikan efisiensi belajar maksimal.
+            Setiap fitur dirancang berdasarkan riset ilmu kognitif (<em>cognitive science</em>) dan psikometri resmi UTBK untuk memastikan efisiensi belajar maksimal.
           </p>
         </div>
 
@@ -725,7 +696,7 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({ onEnterDashboa
               CBT Diagnostik Adaptif (IRT 3PL Engine)
             </h3>
             <p className="text-xs sm:text-sm text-[#929AAB] leading-relaxed mb-4">
-              Menghitung skor kemampuan sejati (θ) Anda melalui estimasi <strong>Maximum A Posteriori (MAP)</strong>. Soal sulit bernilai tinggi jika Anda jawab benar, dan tidak ada pinalti minus untuk tebakan acak. Dilengkapi audit waktu (*pacing tracker*) untuk mengantisipasi sindrom kehabisan waktu di hari ujian.
+              Menghitung skor kemampuan sejati (θ) Anda melalui estimasi <strong>Maximum A Posteriori (MAP)</strong>. Soal sulit bernilai tinggi jika Anda jawab benar, dan tidak ada pinalti minus untuk tebakan acak. Dilengkapi audit waktu (<em>pacing tracker</em>) untuk mengantisipasi sindrom kehabisan waktu di hari ujian.
             </p>
             <ul className="space-y-2 text-xs text-[#393E46]">
               <li className="flex items-center gap-2">
@@ -755,7 +726,7 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({ onEnterDashboa
               Buku Dosa (FSRS v4/v5 Spaced Repetition)
             </h3>
             <p className="text-xs sm:text-sm text-[#929AAB] leading-relaxed mb-4">
-              Buku Dosa tidak membiarkan kesalahan latihan menguap sia-sia. Setiap butir salah dan tebakan untung (*lucky guess*) dicatat ke model memori 3-komponen (Stabilitas, Kesulitan, Retrievability) dan dijadwalkan ulang tepat saat memori Anda mulai pudar.
+              Buku Dosa tidak membiarkan kesalahan latihan menguap sia-sia. Setiap butir salah dan tebakan untung (<em>lucky guess</em>) dicatat ke model memori 3-komponen (Stabilitas, Kesulitan, Retrievability) dan dijadwalkan ulang tepat saat memori Anda mulai pudar.
             </p>
             <ul className="space-y-2 text-xs text-[#393E46]">
               <li className="flex items-center gap-2">
@@ -821,7 +792,7 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({ onEnterDashboa
               AI Socratic Mentor (Anti-Spoiler Guardrail)
             </h3>
             <p className="text-xs sm:text-sm text-[#929AAB] leading-relaxed mb-4">
-              Melihat kunci jawaban instan hanya menciptakan ilusi kepahaman (*illusion of competence*). AI Socratic kami memandu penalaran Anda secara bertahap melalui dialog bertingkat (Tier 1 Konsep Awal → Tier 2 Petunjuk Rumus → Tier 3 Kesimpulan Mandiri).
+              Melihat kunci jawaban instan hanya menciptakan ilusi kepahaman (<em>illusion of competence</em>). AI Socratic kami memandu penalaran Anda secara bertahap melalui dialog bertingkat (Tier 1 Konsep Awal → Tier 2 Petunjuk Rumus → Tier 3 Kesimpulan Mandiri).
             </p>
             <ul className="space-y-2 text-xs text-[#393E46]">
               <li className="flex items-center gap-2">
@@ -874,7 +845,7 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({ onEnterDashboa
                 Analisis Metakognisi
               </h4>
               <p className="text-xs text-[#929AAB] leading-relaxed">
-                Sistem membedakan mana kelemahan konsep riil, tebakan beruntung (*lucky guess*), dan *fatal blindspot*.
+                Sistem membedakan mana kelemahan konsep riil, tebakan beruntung (<em>lucky guess</em>), dan <em>fatal blindspot</em>.
               </p>
             </div>
 
@@ -1173,51 +1144,6 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({ onEnterDashboa
           </div>
         </div>
       </footer>
-
-      {/* 9. FLOATING SOCIAL PROOF TOAST (LIVE ACTIVITY TICKER) */}
-      {!isActivityDismissed && (
-        <aside
-          key={activityIdx}
-          aria-live="polite"
-          className="fixed bottom-5 left-5 z-40 max-w-xs sm:max-w-sm bg-white/95 backdrop-blur-md border border-[#929AAB]/35 rounded-2xl p-3.5 shadow-2xl animate-toast-slide-up flex items-center justify-between gap-3 text-xs select-none pointer-events-auto"
-        >
-          <div className="flex items-center gap-2.5 min-w-0">
-            <span className="relative flex h-2.5 w-2.5 shrink-0">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-              <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500"></span>
-            </span>
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <span className="font-bold text-[#393E46] truncate">
-                  {SOCIAL_ACTIVITIES[activityIdx].user}
-                </span>
-                <span className="text-[10px] text-[#929AAB] truncate">
-                  ({SOCIAL_ACTIVITIES[activityIdx].school})
-                </span>
-              </div>
-              <div className="text-[11px] text-[#393E46]/80 flex items-center gap-1.5 mt-0.5">
-                <span className="truncate">{SOCIAL_ACTIVITIES[activityIdx].action}</span>
-                <span className={`px-1.5 py-0.5 rounded font-semibold text-[10px] shrink-0 ${SOCIAL_ACTIVITIES[activityIdx].tagColor}`}>
-                  {SOCIAL_ACTIVITIES[activityIdx].delta}
-                </span>
-              </div>
-            </div>
-          </div>
-          <div className="flex items-center gap-1.5 shrink-0">
-            <span className="text-[10px] text-[#929AAB] whitespace-nowrap">
-              {SOCIAL_ACTIVITIES[activityIdx].time}
-            </span>
-            <button
-              type="button"
-              onClick={() => setIsActivityDismissed(true)}
-              className="p-1 text-[#929AAB] hover:text-[#393E46] rounded-md transition"
-              title="Tutup notifikasi"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        </aside>
-      )}
     </div>
   );
 };

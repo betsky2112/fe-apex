@@ -1,0 +1,241 @@
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+enum SubtestType {
+  PENALARAN_UMUM
+  PENGETAHUAN_KUANTITATIF
+  PEMAHAMAN_BACAAN_MENULIS
+  PENGETAHUAN_PEMAHAMAN_UMUM
+  LITERASI_INDONESIA
+  LITERASI_INGGRIS
+  PENALARAN_MATEMATIKA
+}
+
+enum QuestionType {
+  SINGLE_CHOICE
+  COMPLEX_CHOICE
+  NUMERIC_INPUT
+}
+
+enum ErrorCategory {
+  CONCEPTUAL
+  CALCULATION
+  TIME_MANAGEMENT
+  CARELESS_READING
+}
+
+enum CardState {
+  NEW        // 0
+  LEARNING   // 1
+  REVIEW     // 2
+  RELEARNING // 3
+}
+
+enum UserRole {
+  STUDENT
+  ADMIN
+  MENTOR
+}
+
+enum UserTier {
+  FREE
+  PRO
+  B2B
+}
+
+model User {
+  id               String               @id @default(uuid())
+  email            String               @unique
+  passwordHash     String               @default("")
+  fullName         String
+  role             UserRole             @default(STUDENT)
+  tier             UserTier             @default(FREE)
+  targetUniversity String?
+  targetMajor      String?
+  createdAt        DateTime             @default(now())
+  updatedAt        DateTime             @updatedAt
+  diagnosticRuns   DiagnosticSession[]
+  knowledgeStates  UserKnowledgeState[]
+  fsrsCards        FSRSCard[]
+  ptnTargets       UserPTNTarget[]
+  psychometric     PsychometricResult?
+  telemetryLogs    CbtTelemetryLog[]
+  socraticUsages   SocraticUsageLog[]
+}
+
+model Question {
+  id              String          @id @default(uuid())
+  subtest         SubtestType
+  topic           String          // e.g. "Aljabar"
+  subtopic        String          // e.g. "Persamaan Kuadrat"
+  questionType    QuestionType    @default(SINGLE_CHOICE)
+  promptHtml      String          // Rich text + LaTeX ($...$)
+  options         Json            // [{ id: "A", text: "..." }, ...]
+  correctAnswer   String          // e.g. "C" or exact numeric string
+  explanationHtml String          // Detailed explanation with LaTeX
+  difficultyIrtB  Float           @default(0.0) // IRT parameter b
+  discriminationA Float           @default(1.0) // IRT parameter a
+  guessingC       Float           @default(0.2) // IRT parameter c
+  embedding       String?         // Vector embedding placeholder
+  fsrsCards       FSRSCard[]
+  sessionAnswers  SessionAnswer[]
+  createdAt       DateTime        @default(now())
+
+  @@index([subtest, topic, subtopic])
+}
+
+model DiagnosticSession {
+  id                 String            @id @default(uuid())
+  userId             String
+  user               User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  packageCode        String            @default("PAKET-UTBK")
+  examMode           String            @default("sprint")
+  durationSeconds    Int               @default(1800)
+  questionIds        Json              @default("[]")
+  draftAnswers       Json?
+  startedAt          DateTime          @default(now())
+  completedAt        DateTime?
+  status             String            @default("IN_PROGRESS") // IN_PROGRESS, COMPLETED, ABANDONED
+  totalIrtScore      Float?
+  theta              Float?
+  standardError      Float?
+  accuracyPercentage Int?
+  subtestScores      Json?             // Map SubtestType -> { score, correct, total, accuracy }
+  metacognition      Json?
+  pacing             Json?
+  isLateSubmission   Boolean           @default(false)
+  answers            SessionAnswer[]
+  telemetries        CbtTelemetryLog[]
+
+  @@index([userId, status])
+}
+
+model SessionAnswer {
+  id               String            @id @default(uuid())
+  sessionId        String
+  session          DiagnosticSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  questionId       String
+  question         Question          @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  userResponse     String            // Submitted answer
+  isCorrect        Boolean
+  timeSpentSec     Int               // Seconds spent on this question
+  confidence       String            @default("MEDIUM")
+  isFatalBlindspot Boolean           @default(false)
+  isLuckyGuess     Boolean           @default(false)
+  errorType        ErrorCategory?    // Auto-detected or self-reported
+  createdAt        DateTime          @default(now())
+
+  @@unique([sessionId, questionId])
+  @@index([sessionId])
+  @@index([questionId])
+}
+
+model CbtTelemetryLog {
+  id         String            @id @default(uuid())
+  sessionId  String
+  session    DiagnosticSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  userId     String
+  user       User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  eventType  String            // TAB_SWITCH, WINDOW_BLUR, FULLSCREEN_EXIT, HEARTBEAT_SYNC
+  metadata   Json?             // Extra debug context
+  recordedAt DateTime          @default(now())
+
+  @@index([sessionId, eventType])
+}
+
+model FSRSCard {
+  id               String    @id @default(uuid())
+  userId           String
+  user             User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  questionId       String
+  question         Question  @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  stability        Float     @default(2.0)
+  difficulty       Float     @default(5.0)
+  due              DateTime  @default(now())
+  reps             Int       @default(0)
+  lapses           Int       @default(0)
+  state            CardState @default(NEW)
+  lastReview       DateTime?
+  errorCategory    String    @default("CONCEPTUAL")
+  isFatalBlindspot Boolean   @default(false)
+  isLuckyGuess     Boolean   @default(false)
+  userLastResponse String?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  @@unique([userId, questionId])
+  @@index([userId, due, state])
+}
+
+model UserKnowledgeState {
+  id             String      @id @default(uuid())
+  userId         String
+  user           User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  subtest        SubtestType
+  subtopic       String
+  masteryScore   Float       @default(0.0) // Scale 0.0 - 1.0
+  lastAssessedAt DateTime    @updatedAt
+
+  @@unique([userId, subtest, subtopic])
+  @@index([userId, subtest])
+}
+
+model PTNProgram {
+  id              String          @id @default(uuid())
+  universityName  String          // e.g. "Universitas Indonesia"
+  facultyName     String          // e.g. "Fakultas Ilmu Komputer"
+  programName     String          // e.g. "Ilmu Komputer"
+  category        String          // "Saintek" or "Soshum"
+  quota           Int             // Capacity for current year
+  applicantCount  Int             // Applicants from previous year
+  estimatedCutoff Float           // Estimated IRT score cutoff
+  userTargets     UserPTNTarget[]
+
+  @@index([universityName, programName])
+}
+
+model UserPTNTarget {
+  id           String     @id @default(uuid())
+  userId       String
+  user         User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  ptnProgramId String
+  ptnProgram   PTNProgram @relation(fields: [ptnProgramId], references: [id], onDelete: Cascade)
+  preference   Int        // 1, 2, 3, or 4
+  createdAt    DateTime   @default(now())
+
+  @@unique([userId, ptnProgramId])
+  @@index([userId, preference])
+}
+
+model PsychometricResult {
+  id          String   @id @default(uuid())
+  userId      String   @unique
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  scoreR      Int
+  scoreI      Int
+  scoreA      Int
+  scoreS      Int
+  scoreE      Int
+  scoreC      Int
+  primaryCode String   // e.g. "IRE"
+  createdAt   DateTime @default(now())
+}
+
+model SocraticUsageLog {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  dateKey   String   // YYYY-MM-DD (UTC)
+  count     Int      @default(0)
+  updatedAt DateTime @updatedAt
+
+  @@unique([userId, dateKey])
+  @@index([userId, dateKey])
+}

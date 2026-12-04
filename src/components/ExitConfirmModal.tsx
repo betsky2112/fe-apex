@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect } from 'react';
-import { LogOut, Home, X, CheckCircle2, AlertTriangle } from 'lucide-react';
+import { LogOut, Home, X, CheckCircle2 } from 'lucide-react';
 
 export interface ExitConfirmModalProps {
   isOpen: boolean;

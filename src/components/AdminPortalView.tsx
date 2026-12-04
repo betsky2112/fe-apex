@@ -1,27 +1,18 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   ShieldAlert,
   UploadCloud,
   Users,
   Database,
-  BarChart3,
-  FileJson,
   CheckCircle2,
   AlertTriangle,
   RefreshCw,
-  Award,
-  BookOpen,
-  BrainCircuit,
   GraduationCap,
-  Eye,
   TrendingUp,
-  Clock,
-  Zap,
-  Layers,
 } from 'lucide-react';
-import { useAuth } from '../context/AuthContext';
+import { apiClient, ApiError } from '../lib/api';
 
 interface AdminStats {
   totalQuestions: number;
@@ -30,40 +21,60 @@ interface AdminStats {
   totalActiveSessions: number;
   subtestBreakdown: Record<string, number>;
   databaseStatus: string;
+  databaseProvider?: string;
 }
 
-interface SiblingMonitoringData {
-  student: {
+interface StudentListItem {
+  id: string;
+  fullName: string;
+  email: string;
+  tier: string;
+  targetUniversity: string;
+  targetMajor: string;
+  sessionsCount: number;
+  vaultCount: number;
+}
+
+interface SessionItem {
+  sessionId: string;
+  packageCode?: string;
+  examMode?: string;
+  startedAt: string;
+  isCompleted: boolean;
+  totalQuestions: number;
+  result: {
+    totalIrtScore: number;
+    theta: number;
+    accuracy: number;
+    metacognition?: {
+      calibrationScore: number;
+      calibrationLevel: string;
+      fatalBlindspots: unknown[];
+      luckyGuesses: unknown[];
+    } | null;
+    pacing?: {
+      pacingScore: number;
+      averageTimeSec: number;
+    } | null;
+  } | null;
+}
+
+interface StudentsMonitoringResponse {
+  success: boolean;
+  students: StudentListItem[];
+  selectedStudent: {
     id: string;
     fullName: string;
     email: string;
+    tier: string;
     targetUniversity: string;
     targetMajor: string;
-  };
+  } | null;
   monitoring: {
     totalSimulationsTaken: number;
     completedSessions: number;
-    latestSession: {
-      sessionId: string;
-      startedAt: string;
-      isCompleted: boolean;
-      totalQuestions: number;
-      result: {
-        totalIrtScore: number;
-        theta: number;
-        accuracy: number;
-        metacognition?: {
-          calibrationScore: number;
-          calibrationLevel: string;
-          fatalBlindspots: any[];
-          luckyGuesses: any[];
-        };
-        pacing?: {
-          pacingScore: number;
-          averageTimeSec: number;
-        };
-      } | null;
-    } | null;
+    recentSessions: SessionItem[];
+    latestSession: SessionItem | null;
     errorVaultSummary: {
       totalCardsEnqueued: number;
       fatalBlindspotsCount: number;
@@ -86,453 +97,505 @@ interface SiblingMonitoringData {
 }
 
 export const AdminPortalView: React.FC = () => {
-  const { user } = useAuth();
-  const [activeTab, setActiveTab] = useState<'monitoring' | 'bank_soal' | 'ptn_quota' | 'stats'>('monitoring');
+  const [activeTab, setActiveTab] = useState<'monitoring' | 'bank_soal' | 'ptn_quota' | 'stats'>(
+    'monitoring'
+  );
 
-  // Stats & Monitoring State
   const [stats, setStats] = useState<AdminStats | null>(null);
-  const [siblingData, setSiblingData] = useState<SiblingMonitoringData | null>(null);
+  const [monitoringData, setMonitoringData] = useState<StudentsMonitoringResponse | null>(null);
+  const [selectedStudentId, setSelectedStudentId] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
-  // Bulk Questions Ingestion State
   const [jsonQuestionsInput, setJsonQuestionsInput] = useState<string>('');
   const [uploadStatus, setUploadStatus] = useState<{
     type: 'idle' | 'loading' | 'success' | 'error';
     message: string;
-    insertedCount?: number;
   }>({ type: 'idle', message: '' });
 
-  // PTN Ingestion State
   const [jsonPtnInput, setJsonPtnInput] = useState<string>('');
   const [ptnUploadStatus, setPtnUploadStatus] = useState<{
     type: 'idle' | 'loading' | 'success' | 'error';
     message: string;
-    insertedCount?: number;
   }>({ type: 'idle', message: '' });
 
-  // Fetch initial data
-  const fetchData = async () => {
+  const fetchData = useCallback(async (studentIdOverride?: string) => {
     try {
       setLoading(true);
-      const [statsRes, monitoringRes] = await Promise.all([
-        fetch('http://localhost:4000/api/admin/stats').catch(() => null),
-        fetch('http://localhost:4000/api/admin/sibling-monitoring').catch(() => null),
+      setLoadError(null);
+      const targetStudent = studentIdOverride ?? selectedStudentId;
+      const [statsJson, monitoringJson] = await Promise.all([
+        apiClient<{ success: boolean; stats: AdminStats }>('/api/admin/stats'),
+        apiClient<StudentsMonitoringResponse>('/api/admin/students', {
+          params: targetStudent ? { studentId: targetStudent } : undefined,
+        }),
       ]);
 
-      if (statsRes && statsRes.ok) {
-        const statsJson = await statsRes.json();
-        setStats(statsJson.stats);
-      }
-
-      if (monitoringRes && monitoringRes.ok) {
-        const monitoringJson = await monitoringRes.json();
-        setSiblingData(monitoringJson);
+      setStats(statsJson.stats);
+      setMonitoringData(monitoringJson);
+      if (monitoringJson.selectedStudent?.id && !targetStudent) {
+        setSelectedStudentId(monitoringJson.selectedStudent.id);
       }
     } catch (err) {
-      console.error('Failed to load admin portal data', err);
+      setLoadError(
+        err instanceof ApiError
+          ? err.message
+          : 'Gagal memuat data Portal Admin. Pastikan akun Anda berstatus ADMIN.'
+      );
     } finally {
       setLoading(false);
       setRefreshing(false);
     }
-  };
+  }, [selectedStudentId]);
 
   useEffect(() => {
-    fetchData();
-  }, []);
+    const timer = setTimeout(() => {
+      void fetchData();
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [fetchData]);
 
   const handleRefresh = () => {
     setRefreshing(true);
-    fetchData();
+    void fetchData();
   };
 
-  // Sample Template Loader for Questions
+  const handleSelectStudent = (id: string) => {
+    setSelectedStudentId(id);
+    void fetchData(id);
+  };
+
   const loadSampleQuestionsJson = () => {
     const template = [
       {
-        subtest: "PENALARAN_MATEMATIKA",
-        topic: "Aljabar & Kalkulus Lanjut",
-        subtopic: "Optimasi Fungsi Multivariabel",
-        questionType: "SINGLE_CHOICE",
-        promptHtml: "<p>Sebuah tangki penampung air berkapasitas $V(t) = 3t^2 - 12t + 40$ liter diisi secara kontinu. Laju pengisian minimum tercapai pada detik ke...</p>",
+        subtest: 'PENALARAN_MATEMATIKA',
+        topic: 'Aljabar & Kalkulus Lanjut',
+        subtopic: 'Optimasi Fungsi Multivariabel',
+        questionType: 'SINGLE_CHOICE',
+        promptHtml:
+          '<p>Sebuah tangki penampung air berkapasitas $V(t) = 3t^2 - 12t + 40$ liter diisi secara kontinu. Laju pengisian minimum tercapai pada detik ke...</p>',
         options: [
-          { id: "A", text: "t = 1 detik" },
-          { id: "B", text: "t = 2 detik" },
-          { id: "C", text: "t = 3 detik" },
-          { id: "D", text: "t = 4 detik" },
-          { id: "E", text: "t = 5 detik" }
+          { id: 'A', text: 't = 1 detik' },
+          { id: 'B', text: 't = 2 detik' },
+          { id: 'C', text: 't = 3 detik' },
+          { id: 'D', text: 't = 4 detik' },
+          { id: 'E', text: 't = 5 detik' },
         ],
-        correctAnswer: "B",
+        correctAnswer: 'B',
         difficultyIrtB: 1.25,
         discriminationA: 1.85,
-        guessingC: 0.20,
-        explanationHtml: "<p>Turunan pertama $V'(t) = 6t - 12 = 0$, diperoleh $t = 2$ detik dengan laju minimum.</p>"
+        guessingC: 0.2,
+        explanationHtml:
+          "<p>Turunan pertama $V'(t) = 6t - 12 = 0$, diperoleh $t = 2$ detik dengan laju minimum.</p>",
       },
-      {
-        subtest: "PENALARAN_UMUM",
-        topic: "Penalaran Induktif",
-        subtopic: "Pola Bilangan Majemuk",
-        questionType: "SINGLE_CHOICE",
-        promptHtml: "<p>Diberikan barisan bilangan berulang: 4, 9, 19, 39, 79, ... Angka berikutnya adalah...</p>",
-        options: [
-          { id: "A", text: "149" },
-          { id: "B", text: "159" },
-          { id: "C", text: "169" },
-          { id: "D", text: "179" },
-          { id: "E", text: "189" }
-        ],
-        correctAnswer: "B",
-        difficultyIrtB: 0.75,
-        discriminationA: 1.45,
-        guessingC: 0.20,
-        explanationHtml: "<p>Pola barisan: $x_n = 2 x_{n-1} + 1$. Maka $2 \\times 79 + 1 = 159$.</p>"
-      }
     ];
     setJsonQuestionsInput(JSON.stringify(template, null, 2));
   };
 
-  // Sample Template Loader for PTN
   const loadSamplePtnJson = () => {
     const template = [
       {
-        universityName: "Institut Teknologi Bandung",
-        facultyName: "STEI",
-        programName: "Teknik Informatika",
-        category: "Saintek",
+        universityName: 'Institut Teknologi Bandung',
+        facultyName: 'STEI',
+        programName: 'Teknik Informatika',
+        category: 'Saintek',
         quota: 120,
         applicantCount: 3850,
-        estimatedCutoff: 745
+        estimatedCutoff: 745,
       },
       {
-        universityName: "Universitas Indonesia",
-        facultyName: "Fakultas Kedokteran",
-        programName: "Pendidikan Dokter",
-        category: "Saintek",
+        universityName: 'Universitas Indonesia',
+        facultyName: 'Fakultas Kedokteran',
+        programName: 'Pendidikan Dokter',
+        category: 'Saintek',
         quota: 90,
         applicantCount: 4200,
-        estimatedCutoff: 760
+        estimatedCutoff: 760,
       },
-      {
-        universityName: "Universitas Gadjah Mada",
-        facultyName: "FISIPOL",
-        programName: "Ilmu Komunikasi",
-        category: "Soshum",
-        quota: 80,
-        applicantCount: 2900,
-        estimatedCutoff: 685
-      }
     ];
     setJsonPtnInput(JSON.stringify(template, null, 2));
   };
 
-  // Submit Questions Bulk Import
   const handleQuestionsImport = async () => {
     try {
-      setUploadStatus({ type: 'loading', message: 'Memvalidasi skema IRT dan menginjeksi ke Bank Soal...' });
-      const parsed = JSON.parse(jsonQuestionsInput);
-
-      // Support raw array of questions or wrapper object { questions: [...] }
+      setUploadStatus({
+        type: 'loading',
+        message: 'Memvalidasi skema IRT dan menginjeksi ke Bank Soal...',
+      });
+      const parsed: unknown = JSON.parse(jsonQuestionsInput);
       const questionsList = Array.isArray(parsed)
         ? parsed
-        : (parsed && Array.isArray(parsed.questions) ? parsed.questions : null);
+        : parsed && typeof parsed === 'object' && 'questions' in parsed && Array.isArray((parsed as { questions: unknown[] }).questions)
+        ? (parsed as { questions: unknown[] }).questions
+        : null;
 
       if (!questionsList || questionsList.length === 0) {
-        throw new Error('Payload harus berupa Array JSON atau objek { questions: [...] } dari butir soal.');
+        throw new Error(
+          'Payload harus berupa Array JSON atau objek { questions: [...] } dari butir soal.'
+        );
       }
 
-      const res = await fetch('http://localhost:4000/api/admin/questions/bulk-import', {
+      const data = await apiClient<{
+        success: boolean;
+        importedCount: number;
+        totalBankSize: number;
+      }>('/api/admin/questions/bulk-import', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ questions: questionsList }),
       });
 
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.message || 'Gagal melakukan impor soal');
-      }
-
-      const count = data.importedCount ?? questionsList.length;
-      const total = data.totalBankSize ?? 'terbarui';
-
       setUploadStatus({
         type: 'success',
-        message: `Berhasil mengimpor ${count} butir soal ke Bank Soal! Total bank soal kini: ${total} butir.`,
-        insertedCount: count,
+        message: `Berhasil mengimpor ${data.importedCount} butir soal ke Supabase! Total bank soal kini: ${data.totalBankSize} butir.`,
       });
-
-      fetchData();
-    } catch (err: any) {
+      void fetchData();
+    } catch (err) {
       setUploadStatus({
         type: 'error',
-        message: err.message || 'Format JSON tidak valid atau koneksi backend terputus.',
+        message:
+          err instanceof Error
+            ? err.message
+            : 'Format JSON tidak valid atau gagal mengimpor soal.',
       });
     }
   };
 
-  // Submit PTN Bulk Import
   const handlePtnImport = async () => {
     try {
-      setPtnUploadStatus({ type: 'loading', message: 'Memvalidasi data kuota & menginjeksi ke database...' });
-      const parsed = JSON.parse(jsonPtnInput);
+      setPtnUploadStatus({
+        type: 'loading',
+        message: 'Memvalidasi data kuota & menginjeksi ke Supabase...',
+      });
+      const parsed: unknown = JSON.parse(jsonPtnInput);
 
-      if (!Array.isArray(parsed)) {
+      if (!Array.isArray(parsed) || parsed.length === 0) {
         throw new Error('Payload harus berupa Array JSON prodi PTN.');
       }
 
-      const res = await fetch('http://localhost:4000/api/admin/ptn/bulk-import', {
+      const data = await apiClient<{
+        success: boolean;
+        importedCount: number;
+        totalPtnCount: number;
+      }>('/api/admin/ptn/bulk-import', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ programs: parsed }),
       });
 
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.message || 'Gagal melakukan impor data PTN');
-      }
-
       setPtnUploadStatus({
         type: 'success',
-        message: `Berhasil mengimpor ${data.importedCount} prodi PTN ke database fisik!`,
-        insertedCount: data.importedCount,
+        message: `Berhasil mengimpor ${data.importedCount} prodi PTN ke Supabase! Total prodi: ${data.totalPtnCount}.`,
       });
-    } catch (err: any) {
+      void fetchData();
+    } catch (err) {
       setPtnUploadStatus({
         type: 'error',
-        message: err.message || 'Format JSON tidak valid atau koneksi backend terputus.',
+        message:
+          err instanceof Error
+            ? err.message
+            : 'Format JSON tidak valid atau gagal mengimpor data PTN.',
       });
     }
   };
 
+  const latestCompleted = monitoringData?.monitoring.recentSessions.find((s) => s.isCompleted) || null;
+
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
       {/* Header Banner */}
-      <div className="relative overflow-hidden rounded-3xl bg-[#EEEEEE] border border-[#929AAB]/35 p-6 sm:p-8 shadow-sm mb-8">
+      <div className="relative overflow-hidden rounded-3xl bg-[#EEEEEE] border border-[#929AAB]/35 p-6 sm:p-8 shadow-sm">
         <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-6">
           <div>
             <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-50 text-amber-800 border border-amber-300 text-xs font-semibold uppercase tracking-wider mb-3">
-              <ShieldAlert className="w-3.5 h-3.5 text-amber-700" /> Portal Admin, Kurator & Mentor Pembimbing
+              <ShieldAlert className="w-3.5 h-3.5 text-amber-700" /> Portal Admin, Kurator &amp; Mentor Pembimbing
             </div>
             <h1 className="text-2xl sm:text-3xl font-extrabold text-[#393E46] tracking-tight">
               Apex Command Center: UTBK 2027 Pipeline
             </h1>
             <p className="text-[#393E46]/80 text-sm mt-1 max-w-2xl leading-relaxed">
-              Pusat kendali ingestion bank soal berstandar IRT 3-Parameter, pemantauan kurva belajar adik secara real-time, dan mitigasi <strong>Fatal Blindspots</strong> melalui FSRS Cognitive Vault.
+              Pusat kendali ingestion bank soal IRT 3-Parameter, pemantauan kurva belajar seluruh siswa secara real-time, dan mitigasi <strong>Fatal Blindspots</strong>.
             </p>
           </div>
 
-          <div className="flex items-center gap-3">
-            <button
-              onClick={handleRefresh}
-              disabled={refreshing}
-              className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-sm font-medium transition shadow-sm"
-            >
-              <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin text-indigo-400' : ''}`} />
-              Refresh Data
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={handleRefresh}
+            disabled={refreshing}
+            className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#393E46] hover:bg-[#25292E] text-white text-sm font-medium transition shadow-sm cursor-pointer self-start md:self-auto"
+          >
+            <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />
+            <span>Refresh Data</span>
+          </button>
         </div>
 
         {/* Tab Navigation */}
-        <div className="mt-8 flex flex-wrap gap-2 border-b border-slate-800/80 pb-3">
+        <div className="mt-8 flex flex-wrap gap-2 border-b border-[#929AAB]/30 pb-3">
           <button
+            type="button"
             onClick={() => setActiveTab('monitoring')}
-            className={`flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium transition ${
+            className={`flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium transition cursor-pointer ${
               activeTab === 'monitoring'
-                ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/30'
-                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'
+                ? 'bg-indigo-600 text-white shadow-sm'
+                : 'text-[#393E46] hover:bg-white/70'
             }`}
           >
-            <Users className="w-4 h-4" /> Monitoring Hasil Belajar Adik
+            <Users className="w-4 h-4" /> Monitoring Siswa
           </button>
           <button
+            type="button"
             onClick={() => setActiveTab('bank_soal')}
-            className={`flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium transition ${
+            className={`flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium transition cursor-pointer ${
               activeTab === 'bank_soal'
-                ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/30'
-                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'
+                ? 'bg-indigo-600 text-white shadow-sm'
+                : 'text-[#393E46] hover:bg-white/70'
             }`}
           >
-            <UploadCloud className="w-4 h-4" /> Ingesti Massal Bank Soal (Ribuan Soal)
+            <UploadCloud className="w-4 h-4" /> Ingesti Massal Bank Soal
           </button>
           <button
+            type="button"
             onClick={() => setActiveTab('ptn_quota')}
-            className={`flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium transition ${
+            className={`flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium transition cursor-pointer ${
               activeTab === 'ptn_quota'
-                ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/30'
-                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'
+                ? 'bg-indigo-600 text-white shadow-sm'
+                : 'text-[#393E46] hover:bg-white/70'
             }`}
           >
-            <GraduationCap className="w-4 h-4" /> Data Kuota & Passing Grade PTN
+            <GraduationCap className="w-4 h-4" /> Data Kuota &amp; Cutoff PTN
           </button>
           <button
+            type="button"
             onClick={() => setActiveTab('stats')}
-            className={`flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium transition ${
+            className={`flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium transition cursor-pointer ${
               activeTab === 'stats'
-                ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/30'
-                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'
+                ? 'bg-indigo-600 text-white shadow-sm'
+                : 'text-[#393E46] hover:bg-white/70'
             }`}
           >
-            <Database className="w-4 h-4" /> Status Server & Database
+            <Database className="w-4 h-4" /> Status Server &amp; Database
           </button>
         </div>
       </div>
 
-      {/* TAB 1: SIBLING MONITORING (Hasil Belajar Adik Nathan) */}
-      {activeTab === 'monitoring' && (
+      {loadError && (
+        <div className="p-4 rounded-2xl bg-rose-50 border border-rose-300 text-rose-800 text-xs font-medium flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 shrink-0" />
+          <span>{loadError}</span>
+        </div>
+      )}
+
+      {loading && !stats ? (
+        <div className="py-12 text-center text-sm text-[#7A8290]">
+          Memuat data Portal Admin dari Supabase...
+        </div>
+      ) : null}
+
+      {/* TAB 1: STUDENT MONITORING */}
+      {activeTab === 'monitoring' && monitoringData && (
         <div className="space-y-6">
+          {/* Student Selector */}
+          <div className="bg-white border border-[#929AAB]/30 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm">
+            <div className="text-xs font-semibold text-[#393E46]">
+              Pilih Siswa Terdaftar ({monitoringData.students.length} akun):
+            </div>
+            <select
+              value={selectedStudentId}
+              onChange={(e) => handleSelectStudent(e.target.value)}
+              className="bg-[#F7F7F7] border border-[#929AAB]/40 rounded-xl px-3.5 py-2 text-xs font-semibold text-[#393E46] min-w-[260px]"
+            >
+              {monitoringData.students.length > 0 ? (
+                monitoringData.students.map((st) => (
+                  <option key={st.id} value={st.id}>
+                    {st.fullName} ({st.email}) — {st.sessionsCount} sesi
+                  </option>
+                ))
+              ) : (
+                <option value="">Belum ada siswa terdaftar</option>
+              )}
+            </select>
+          </div>
+
           {/* Quick Metrics Bar */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-4">
-              <span className="text-xs text-slate-400 block font-medium">Siswa Terpantau</span>
-              <div className="text-xl font-bold text-slate-100 mt-1 truncate">
-                {siblingData?.student.fullName || 'Adik Nathan (Pejuang PTN)'}
+            <div className="bg-white border border-[#929AAB]/30 rounded-2xl p-4 shadow-sm">
+              <span className="text-xs text-[#7A8290] block font-medium">Siswa Terpantau</span>
+              <div className="text-lg font-bold text-[#393E46] mt-1 truncate">
+                {monitoringData.selectedStudent?.fullName || '—'}
               </div>
-              <span className="text-[11px] text-slate-400">{siblingData?.student.email || 'pejuang@apexsnbt.id'}</span>
-            </div>
-
-            <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-4">
-              <span className="text-xs text-slate-400 block font-medium">Simulasi Selesai</span>
-              <div className="text-2xl font-extrabold text-indigo-400 mt-0.5">
-                {siblingData?.monitoring.completedSessions || 0} Sesi
-              </div>
-              <span className="text-[11px] text-emerald-400 font-medium">
-                Total Dikerjakan: {siblingData?.monitoring.totalSimulationsTaken || 0}
+              <span className="text-[11px] text-[#7A8290] truncate block">
+                {monitoringData.selectedStudent?.email || 'Tidak ada akun siswa'}
               </span>
             </div>
 
-            <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-4">
-              <span className="text-xs text-slate-400 block font-medium">Skor IRT Sesi Terakhir</span>
-              <div className="text-2xl font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-cyan-400 to-indigo-400 mt-0.5">
-                {siblingData?.monitoring.latestSession?.result?.totalIrtScore || 685}
+            <div className="bg-white border border-[#929AAB]/30 rounded-2xl p-4 shadow-sm">
+              <span className="text-xs text-[#7A8290] block font-medium">Simulasi Selesai</span>
+              <div className="text-2xl font-extrabold text-indigo-700 mt-0.5">
+                {monitoringData.monitoring.completedSessions} Sesi
               </div>
-              <span className="text-[11px] text-slate-400">
-                Akurasi: {siblingData?.monitoring.latestSession?.result?.accuracy || 75}%
+              <span className="text-[11px] text-emerald-700 font-medium">
+                Total Dibuat: {monitoringData.monitoring.totalSimulationsTaken}
               </span>
             </div>
 
-            <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-4">
-              <span className="text-xs text-slate-400 block font-medium">Fatal Blindspot Terdeteksi</span>
-              <div className="text-2xl font-extrabold text-rose-400 mt-0.5">
-                {siblingData?.monitoring.errorVaultSummary.fatalBlindspotsCount || 0} Soal
+            <div className="bg-white border border-[#929AAB]/30 rounded-2xl p-4 shadow-sm">
+              <span className="text-xs text-[#7A8290] block font-medium">Skor IRT Terakhir</span>
+              <div className="text-2xl font-extrabold text-indigo-700 mt-0.5">
+                {latestCompleted?.result?.totalIrtScore ?? '—'}
               </div>
-              <span className="text-[11px] text-rose-400/80">Salah padahal 100% Yakin</span>
+              <span className="text-[11px] text-[#7A8290]">
+                Akurasi:{' '}
+                {latestCompleted?.result?.accuracy !== undefined
+                  ? `${latestCompleted.result.accuracy}%`
+                  : 'Belum ada tes selesai'}
+              </span>
+            </div>
+
+            <div className="bg-white border border-[#929AAB]/30 rounded-2xl p-4 shadow-sm">
+              <span className="text-xs text-[#7A8290] block font-medium">
+                Fatal Blindspot Terdeteksi
+              </span>
+              <div className="text-2xl font-extrabold text-rose-600 mt-0.5">
+                {monitoringData.monitoring.errorVaultSummary.fatalBlindspotsCount} Soal
+              </div>
+              <span className="text-[11px] text-rose-700">Salah padahal 100% Yakin</span>
             </div>
           </div>
 
-          {/* Fatal Blindspot Alert Box (Prioritas Intervensi Kakak) */}
-          <div className="bg-slate-900/80 border border-rose-500/30 rounded-3xl p-6 relative overflow-hidden">
+          {/* Fatal Blindspot Alert Box */}
+          <div className="bg-white border border-rose-300 rounded-3xl p-6 shadow-sm">
             <div className="flex items-start gap-4">
-              <div className="p-3 bg-rose-500/20 text-rose-400 rounded-2xl shrink-0">
+              <div className="p-3 bg-rose-100 text-rose-700 rounded-2xl shrink-0">
                 <AlertTriangle className="w-6 h-6" />
               </div>
               <div className="flex-1">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-lg font-bold text-slate-100">
-                    Radar Fatal Blindspot (Ilusi Penguasaan Konsep Adik)
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-lg font-bold text-[#393E46]">
+                    Radar Fatal Blindspot (Ilusi Penguasaan Konsep)
                   </h3>
-                  <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-rose-500/10 text-rose-400 border border-rose-500/30 font-mono">
-                    Intervensi Kakak Prioritas Tinggi
+                  <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-rose-50 text-rose-700 border border-rose-200 font-mono">
+                    Intervensi Mentor Prioritas Tinggi
                   </span>
                 </div>
-                <p className="text-sm text-slate-300 mt-1 leading-relaxed">
-                  Daftar butir soal di mana adik Nathan menjawab <strong>salah</strong> namun memilih tingkat keyakinan <strong>100% Yakin</strong>. Di UTBK nyata, fenomena ini mengakibatkan kehilangan skor IRT drastis. Butir ini otomatis dialihkan ke FSRS Buku Dosa dengan prioritas drill H+1.
+                <p className="text-sm text-[#7A8290] mt-1 leading-relaxed">
+                  Daftar butir soal di mana siswa menjawab <strong>salah</strong> namun memilih tingkat keyakinan <strong>100% Yakin</strong>.
                 </p>
 
-                {siblingData?.monitoring.errorVaultSummary.fatalBlindspotsList && siblingData.monitoring.errorVaultSummary.fatalBlindspotsList.length > 0 ? (
+                {monitoringData.monitoring.errorVaultSummary.fatalBlindspotsList.length > 0 ? (
                   <div className="mt-4 space-y-2.5">
-                    {siblingData.monitoring.errorVaultSummary.fatalBlindspotsList.map((fb, idx) => (
-                      <div
-                        key={idx}
-                        className="bg-slate-950/60 border border-rose-500/20 rounded-xl p-3.5 flex items-center justify-between gap-4"
-                      >
-                        <div className="flex items-center gap-3">
-                          <span className="w-6 h-6 rounded-full bg-rose-500/20 text-rose-300 font-mono text-xs flex items-center justify-center font-bold">
-                            {idx + 1}
-                          </span>
-                          <div>
-                            <div className="font-semibold text-sm text-slate-200">
-                              {fb.subtest ? fb.subtest.replace(/_/g, ' ') : 'Subtes UTBK'}
-                            </div>
-                            <div className="text-xs text-slate-400">
-                              Topik: <span className="text-indigo-300">{fb.topic || 'General'}</span> • Kategori Kesalahan: {fb.errorCategory}
+                    {monitoringData.monitoring.errorVaultSummary.fatalBlindspotsList.map(
+                      (fb, idx) => (
+                        <div
+                          key={`${fb.questionId}-${idx}`}
+                          className="bg-[#F7F7F7] border border-rose-200 rounded-xl p-3.5 flex items-center justify-between gap-4"
+                        >
+                          <div className="flex items-center gap-3">
+                            <span className="w-6 h-6 rounded-full bg-rose-100 text-rose-700 font-mono text-xs flex items-center justify-center font-bold">
+                              {idx + 1}
+                            </span>
+                            <div>
+                              <div className="font-semibold text-sm text-[#393E46]">
+                                {fb.subtest.replace(/_/g, ' ')}
+                              </div>
+                              <div className="text-xs text-[#7A8290]">
+                                Topik: <span className="text-indigo-700">{fb.topic}</span> • Kategori:{' '}
+                                {fb.errorCategory}
+                              </div>
                             </div>
                           </div>
+                          <div className="text-right">
+                            <span className="text-xs font-mono font-bold text-rose-700 block">
+                              FSRS Drill H+1
+                            </span>
+                            <span className="text-[10px] text-[#7A8290]">
+                              Stabilitas: {fb.stability}d
+                            </span>
+                          </div>
                         </div>
-                        <div className="text-right">
-                          <span className="text-xs font-mono font-bold text-rose-400 block">
-                            FSRS Drill H+1 Enqueued
-                          </span>
-                          <span className="text-[10px] text-slate-400">Stabilitas: {fb.stability}</span>
-                        </div>
-                      </div>
-                    ))}
+                      )
+                    )}
                   </div>
                 ) : (
-                  <div className="mt-4 p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-300 text-xs flex items-center gap-2">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                    Bagus sekali! Belum terdeteksi adanya Fatal Blindspot pada sesi pengerjaan terkini.
+                  <div className="mt-4 p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs flex items-center gap-2">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    Belum terdeteksi Fatal Blindspot pada kartu Buku Dosa siswa ini.
                   </div>
                 )}
               </div>
             </div>
           </div>
 
-          {/* Sibling Recent Sessions History */}
-          <div className="bg-slate-900/60 border border-slate-800 rounded-3xl p-6">
-            <h3 className="text-lg font-bold text-slate-100 mb-4 flex items-center gap-2">
-              <TrendingUp className="w-5 h-5 text-indigo-400" /> Sesi CBT Terkini Adik Nathan
+          {/* Student Recent Sessions History */}
+          <div className="bg-white border border-[#929AAB]/30 rounded-3xl p-6 shadow-sm">
+            <h3 className="text-lg font-bold text-[#393E46] mb-4 flex items-center gap-2">
+              <TrendingUp className="w-5 h-5 text-indigo-600" /> Riwayat Sesi CBT Siswa
             </h3>
 
-            {siblingData?.monitoring.latestSession ? (
+            {monitoringData.monitoring.recentSessions.length > 0 ? (
               <div className="overflow-x-auto">
-                <table className="w-full text-left text-sm text-slate-300">
-                  <thead className="bg-slate-950/60 text-xs uppercase text-slate-400 font-mono border-b border-slate-800">
+                <table className="w-full text-left text-sm text-[#393E46]">
+                  <thead className="bg-[#EEEEEE] text-xs uppercase text-[#7A8290] font-mono border-b border-[#929AAB]/30">
                     <tr>
-                      <th className="py-3 px-4">Session ID</th>
+                      <th className="py-3 px-4">Paket</th>
                       <th className="py-3 px-4">Waktu Mulai</th>
+                      <th className="py-3 px-4">Status</th>
                       <th className="py-3 px-4">Skor IRT</th>
                       <th className="py-3 px-4">Akurasi</th>
-                      <th className="py-3 px-4">Kemampuan (θ)</th>
+                      <th className="py-3 px-4">θ</th>
                       <th className="py-3 px-4">Metakognisi</th>
                       <th className="py-3 px-4">Pacing</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-800/60">
-                    <tr className="hover:bg-slate-800/30 transition">
-                      <td className="py-3 px-4 text-xs font-mono text-slate-400">
-                        {siblingData.monitoring.latestSession.sessionId.substring(0, 16)}...
-                      </td>
-                      <td className="py-3 px-4 text-xs font-mono text-slate-400">
-                        {new Date(siblingData.monitoring.latestSession.startedAt).toLocaleString('id-ID')}
-                      </td>
-                      <td className="py-3 px-4 font-extrabold text-indigo-400 font-mono">
-                        {siblingData.monitoring.latestSession.result?.totalIrtScore || '-'}
-                      </td>
-                      <td className="py-3 px-4 text-emerald-400 font-bold font-mono">
-                        {siblingData.monitoring.latestSession.result?.accuracy || 0}%
-                      </td>
-                      <td className="py-3 px-4 font-mono text-cyan-300">
-                        {siblingData.monitoring.latestSession.result?.theta !== undefined
-                          ? (siblingData.monitoring.latestSession.result.theta > 0
-                            ? `+${siblingData.monitoring.latestSession.result.theta}`
-                            : siblingData.monitoring.latestSession.result.theta)
-                          : '-'}
-                      </td>
-                      <td className="py-3 px-4">
-                        <span className="text-xs px-2.5 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-slate-300 font-mono">
-                          {siblingData.monitoring.latestSession.result?.metacognition?.calibrationLevel || 'CALIBRATED'}
-                        </span>
-                      </td>
-                      <td className="py-3 px-4 font-mono text-indigo-300">
-                        {siblingData.monitoring.latestSession.result?.pacing?.pacingScore || 85}/100
-                      </td>
-                    </tr>
+                  <tbody className="divide-y divide-[#929AAB]/20">
+                    {monitoringData.monitoring.recentSessions.map((sess) => (
+                      <tr key={sess.sessionId} className="hover:bg-[#F7F7F7] transition">
+                        <td className="py-3 px-4 text-xs font-mono text-[#393E46]">
+                          {sess.packageCode || sess.sessionId.substring(0, 14)}
+                        </td>
+                        <td className="py-3 px-4 text-xs font-mono text-[#7A8290]">
+                          {new Date(sess.startedAt).toLocaleString('id-ID')}
+                        </td>
+                        <td className="py-3 px-4 text-xs">
+                          <span
+                            className={`px-2 py-0.5 rounded-full font-semibold ${
+                              sess.isCompleted
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : 'bg-amber-100 text-amber-800'
+                            }`}
+                          >
+                            {sess.isCompleted ? 'Selesai' : 'Berjalan'}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 font-extrabold text-indigo-700 font-mono">
+                          {sess.result?.totalIrtScore ?? '—'}
+                        </td>
+                        <td className="py-3 px-4 text-emerald-700 font-bold font-mono">
+                          {sess.result ? `${sess.result.accuracy}%` : '—'}
+                        </td>
+                        <td className="py-3 px-4 font-mono text-cyan-700">
+                          {sess.result?.theta !== undefined
+                            ? sess.result.theta > 0
+                              ? `+${sess.result.theta}`
+                              : sess.result.theta
+                            : '—'}
+                        </td>
+                        <td className="py-3 px-4">
+                          <span className="text-xs px-2.5 py-0.5 rounded-full bg-[#EEEEEE] border border-[#929AAB]/30 text-[#393E46] font-mono">
+                            {sess.result?.metacognition?.calibrationLevel ?? '—'}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 font-mono text-indigo-700">
+                          {sess.result?.pacing?.pacingScore !== undefined
+                            ? `${sess.result.pacing.pacingScore}/100`
+                            : '—'}
+                        </td>
+                      </tr>
+                    ))}
                   </tbody>
                 </table>
               </div>
             ) : (
-              <p className="text-sm text-slate-400 py-4 text-center">
-                Belum ada data sesi simulasi CBT yang tercatat untuk akun adik. Silakan minta adik menjalankan simulasi di tab CBT Exam.
+              <p className="text-sm text-[#7A8290] py-4 text-center">
+                Belum ada riwayat sesi simulasi CBT untuk siswa ini.
               </p>
             )}
           </div>
@@ -541,214 +604,200 @@ export const AdminPortalView: React.FC = () => {
 
       {/* TAB 2: BULK QUESTIONS INGESTION */}
       {activeTab === 'bank_soal' && (
-        <div className="space-y-6">
-          <div className="bg-slate-900/60 border border-slate-800 rounded-3xl p-6">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-4">
-              <div>
-                <h3 className="text-lg font-bold text-slate-100 flex items-center gap-2">
-                  <UploadCloud className="w-5 h-5 text-indigo-400" /> Upload Ribuan Bank Soal ke PostgreSQL
-                </h3>
-                <p className="text-xs text-slate-400 mt-0.5">
-                  Format JSON massal dengan kalkulasi parameter IRT 3PL ($a, b, c$), formula LaTeX, dan pembahasan.
-                </p>
-              </div>
-
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={loadSampleQuestionsJson}
-                  className="text-xs font-semibold px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-indigo-300 border border-slate-700 transition"
-                >
-                  Muat Contoh Format Soal
-                </button>
-              </div>
+        <div className="bg-white border border-[#929AAB]/30 rounded-3xl p-6 shadow-sm space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <h3 className="text-lg font-bold text-[#393E46] flex items-center gap-2">
+                <UploadCloud className="w-5 h-5 text-indigo-600" /> Upload Bank Soal ke Supabase PostgreSQL
+              </h3>
+              <p className="text-xs text-[#7A8290] mt-0.5">
+                Format JSON massal dengan parameter IRT 3PL (a, b, c), formula LaTeX, dan pembahasan.
+              </p>
             </div>
 
-            {/* Ingestion Textarea */}
-            <div className="space-y-3">
-              <textarea
-                value={jsonQuestionsInput}
-                onChange={(e) => setJsonQuestionsInput(e.target.value)}
-                placeholder="Paste array JSON bank soal di sini... (contoh: [{ subtest: 'PENALARAN_MATEMATIKA', ... }])"
-                rows={12}
-                className="w-full rounded-2xl bg-slate-950 border border-slate-800 p-4 text-xs font-mono text-indigo-200 focus:outline-none focus:border-indigo-500 transition resize-y"
-              />
-
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                <div className="text-xs text-slate-400">
-                  Didukung oleh Zod Schema & PostgreSQL Transaction Rollback (Atomic Safe Ingestion).
-                </div>
-
-                <button
-                  onClick={handleQuestionsImport}
-                  disabled={!jsonQuestionsInput.trim() || uploadStatus.type === 'loading'}
-                  className="flex items-center justify-center gap-2 px-6 py-2.5 rounded-xl bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white font-semibold text-sm transition shadow-lg shadow-indigo-600/30 disabled:opacity-50"
-                >
-                  {uploadStatus.type === 'loading' ? (
-                    <RefreshCw className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <UploadCloud className="w-4 h-4" />
-                  )}
-                  Injeksi ke PostgreSQL Fisik
-                </button>
-              </div>
-
-              {/* Status Message */}
-              {uploadStatus.type !== 'idle' && (
-                <div
-                  className={`p-4 rounded-xl text-xs font-medium flex items-start gap-2.5 ${
-                    uploadStatus.type === 'success'
-                      ? 'bg-emerald-500/10 border border-emerald-500/30 text-emerald-300'
-                      : uploadStatus.type === 'error'
-                      ? 'bg-rose-500/10 border border-rose-500/30 text-rose-300'
-                      : 'bg-indigo-500/10 border border-indigo-500/30 text-indigo-300'
-                  }`}
-                >
-                  {uploadStatus.type === 'success' && <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />}
-                  {uploadStatus.type === 'error' && <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />}
-                  {uploadStatus.type === 'loading' && <RefreshCw className="w-4 h-4 shrink-0 mt-0.5 animate-spin" />}
-                  <span>{uploadStatus.message}</span>
-                </div>
-              )}
-            </div>
+            <button
+              type="button"
+              onClick={loadSampleQuestionsJson}
+              className="text-xs font-semibold px-3 py-1.5 rounded-xl bg-[#EEEEEE] hover:bg-[#E0E0E0] text-indigo-700 border border-[#929AAB]/30 transition cursor-pointer"
+            >
+              Muat Contoh Format Soal
+            </button>
           </div>
+
+          <textarea
+            value={jsonQuestionsInput}
+            onChange={(e) => setJsonQuestionsInput(e.target.value)}
+            placeholder="Paste array JSON bank soal di sini..."
+            rows={12}
+            className="w-full rounded-2xl bg-[#F7F7F7] border border-[#929AAB]/40 p-4 text-xs font-mono text-[#393E46] focus:outline-none focus:border-indigo-500 transition resize-y"
+          />
+
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <span className="text-xs text-[#7A8290]">
+              Didukung validasi Zod Schema &amp; Prisma Transaction Atomic Upsert.
+            </span>
+
+            <button
+              type="button"
+              onClick={() => void handleQuestionsImport()}
+              disabled={!jsonQuestionsInput.trim() || uploadStatus.type === 'loading'}
+              className="flex items-center justify-center gap-2 px-6 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-sm transition shadow-sm disabled:opacity-50 cursor-pointer"
+            >
+              {uploadStatus.type === 'loading' ? (
+                <RefreshCw className="w-4 h-4 animate-spin" />
+              ) : (
+                <UploadCloud className="w-4 h-4" />
+              )}
+              <span>Injeksi ke Supabase</span>
+            </button>
+          </div>
+
+          {uploadStatus.type !== 'idle' && (
+            <div
+              className={`p-4 rounded-xl text-xs font-medium flex items-start gap-2.5 ${
+                uploadStatus.type === 'success'
+                  ? 'bg-emerald-50 border border-emerald-300 text-emerald-800'
+                  : uploadStatus.type === 'error'
+                  ? 'bg-rose-50 border border-rose-300 text-rose-800'
+                  : 'bg-indigo-50 border border-indigo-300 text-indigo-800'
+              }`}
+            >
+              <span>{uploadStatus.message}</span>
+            </div>
+          )}
         </div>
       )}
 
-      {/* TAB 3: PTN QUOTA & PASSING GRADE */}
+      {/* TAB 3: PTN QUOTA & CUTOFF */}
       {activeTab === 'ptn_quota' && (
-        <div className="space-y-6">
-          <div className="bg-slate-900/60 border border-slate-800 rounded-3xl p-6">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-4">
-              <div>
-                <h3 className="text-lg font-bold text-slate-100 flex items-center gap-2">
-                  <GraduationCap className="w-5 h-5 text-indigo-400" /> Ingesti Data Kuota & Keketatan PTN Resmi
-                </h3>
-                <p className="text-xs text-slate-400 mt-0.5">
-                  Basis data kuota daya tampung SNBT, passing grade IRT historis, dan rasio keketatan persaingan.
-                </p>
-              </div>
-
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={loadSamplePtnJson}
-                  className="text-xs font-semibold px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-indigo-300 border border-slate-700 transition"
-                >
-                  Muat Contoh Format PTN
-                </button>
-              </div>
+        <div className="bg-white border border-[#929AAB]/30 rounded-3xl p-6 shadow-sm space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <h3 className="text-lg font-bold text-[#393E46] flex items-center gap-2">
+                <GraduationCap className="w-5 h-5 text-indigo-600" /> Ingesti Data Kuota &amp; Keketatan PTN
+              </h3>
+              <p className="text-xs text-[#7A8290] mt-0.5">
+                Basis data kuota daya tampung SNBT, passing grade IRT historis, dan rasio keketatan.
+              </p>
             </div>
 
-            <div className="space-y-3">
-              <textarea
-                value={jsonPtnInput}
-                onChange={(e) => setJsonPtnInput(e.target.value)}
-                placeholder="Paste array JSON prodi PTN di sini..."
-                rows={12}
-                className="w-full rounded-2xl bg-slate-950 border border-slate-800 p-4 text-xs font-mono text-cyan-200 focus:outline-none focus:border-cyan-500 transition resize-y"
-              />
-
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                <div className="text-xs text-slate-400">
-                  Data ini dipakai oleh engine Rekomendasi PTN & Radar Penerimaan Otomatis.
-                </div>
-
-                <button
-                  onClick={handlePtnImport}
-                  disabled={!jsonPtnInput.trim() || ptnUploadStatus.type === 'loading'}
-                  className="flex items-center justify-center gap-2 px-6 py-2.5 rounded-xl bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white font-semibold text-sm transition shadow-lg shadow-cyan-600/30 disabled:opacity-50"
-                >
-                  {ptnUploadStatus.type === 'loading' ? (
-                    <RefreshCw className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <UploadCloud className="w-4 h-4" />
-                  )}
-                  Simpan Data Kuota PTN
-                </button>
-              </div>
-
-              {ptnUploadStatus.type !== 'idle' && (
-                <div
-                  className={`p-4 rounded-xl text-xs font-medium flex items-start gap-2.5 ${
-                    ptnUploadStatus.type === 'success'
-                      ? 'bg-emerald-500/10 border border-emerald-500/30 text-emerald-300'
-                      : ptnUploadStatus.type === 'error'
-                      ? 'bg-rose-500/10 border border-rose-500/30 text-rose-300'
-                      : 'bg-cyan-500/10 border border-cyan-500/30 text-cyan-300'
-                  }`}
-                >
-                  {ptnUploadStatus.type === 'success' && <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />}
-                  {ptnUploadStatus.type === 'error' && <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />}
-                  {ptnUploadStatus.type === 'loading' && <RefreshCw className="w-4 h-4 shrink-0 mt-0.5 animate-spin" />}
-                  <span>{ptnUploadStatus.message}</span>
-                </div>
-              )}
-            </div>
+            <button
+              type="button"
+              onClick={loadSamplePtnJson}
+              className="text-xs font-semibold px-3 py-1.5 rounded-xl bg-[#EEEEEE] hover:bg-[#E0E0E0] text-indigo-700 border border-[#929AAB]/30 transition cursor-pointer"
+            >
+              Muat Contoh Format PTN
+            </button>
           </div>
+
+          <textarea
+            value={jsonPtnInput}
+            onChange={(e) => setJsonPtnInput(e.target.value)}
+            placeholder="Paste array JSON prodi PTN di sini..."
+            rows={12}
+            className="w-full rounded-2xl bg-[#F7F7F7] border border-[#929AAB]/40 p-4 text-xs font-mono text-[#393E46] focus:outline-none focus:border-cyan-600 transition resize-y"
+          />
+
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <span className="text-xs text-[#7A8290]">
+              Data dipakai langsung oleh Kompas PTN &amp; Probabilitas Sigmoid.
+            </span>
+
+            <button
+              type="button"
+              onClick={() => void handlePtnImport()}
+              disabled={!jsonPtnInput.trim() || ptnUploadStatus.type === 'loading'}
+              className="flex items-center justify-center gap-2 px-6 py-2.5 rounded-xl bg-cyan-700 hover:bg-cyan-800 text-white font-semibold text-sm transition shadow-sm disabled:opacity-50 cursor-pointer"
+            >
+              {ptnUploadStatus.type === 'loading' ? (
+                <RefreshCw className="w-4 h-4 animate-spin" />
+              ) : (
+                <UploadCloud className="w-4 h-4" />
+              )}
+              <span>Simpan Data Kuota PTN</span>
+            </button>
+          </div>
+
+          {ptnUploadStatus.type !== 'idle' && (
+            <div
+              className={`p-4 rounded-xl text-xs font-medium flex items-start gap-2.5 ${
+                ptnUploadStatus.type === 'success'
+                  ? 'bg-emerald-50 border border-emerald-300 text-emerald-800'
+                  : ptnUploadStatus.type === 'error'
+                  ? 'bg-rose-50 border border-rose-300 text-rose-800'
+                  : 'bg-cyan-50 border border-cyan-300 text-cyan-800'
+              }`}
+            >
+              <span>{ptnUploadStatus.message}</span>
+            </div>
+          )}
         </div>
       )}
 
       {/* TAB 4: DATABASE & SERVER HEALTH */}
-      {activeTab === 'stats' && (
+      {activeTab === 'stats' && stats && (
         <div className="space-y-6">
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-4">
-              <span className="text-xs text-slate-400 block font-medium">Status Database</span>
-              <div className="text-lg font-bold text-emerald-400 mt-1 flex items-center gap-1.5">
+            <div className="bg-white border border-[#929AAB]/30 rounded-2xl p-4 shadow-sm">
+              <span className="text-xs text-[#7A8290] block font-medium">Status Database</span>
+              <div className="text-lg font-bold text-emerald-700 mt-1 flex items-center gap-1.5">
                 <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
-                {stats?.databaseStatus === 'CONNECTED' ? 'PostgreSQL 14.5 (Fisik)' : 'Prisma Connected'}
+                <span>{stats.databaseStatus}</span>
               </div>
-              <span className="text-[11px] text-slate-400">Laragon Localhost:5432</span>
+              <span className="text-[11px] text-[#7A8290]">
+                {stats.databaseProvider || 'Supabase PostgreSQL'}
+              </span>
             </div>
 
-            <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-4">
-              <span className="text-xs text-slate-400 block font-medium">Total Soal Aktif</span>
-              <div className="text-2xl font-extrabold text-indigo-400 mt-0.5">
-                {stats?.totalQuestions || 0} Butir
+            <div className="bg-white border border-[#929AAB]/30 rounded-2xl p-4 shadow-sm">
+              <span className="text-xs text-[#7A8290] block font-medium">Total Soal Aktif</span>
+              <div className="text-2xl font-extrabold text-indigo-700 mt-0.5">
+                {stats.totalQuestions} Butir
               </div>
-              <span className="text-[11px] text-slate-400">7 Subtes Resmi UTBK</span>
+              <span className="text-[11px] text-[#7A8290]">7 Subtes Resmi UTBK</span>
             </div>
 
-            <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-4">
-              <span className="text-xs text-slate-400 block font-medium">Total Akun Terdaftar</span>
-              <div className="text-2xl font-extrabold text-cyan-400 mt-0.5">
-                {stats?.totalUsers || 0} User
+            <div className="bg-white border border-[#929AAB]/30 rounded-2xl p-4 shadow-sm">
+              <span className="text-xs text-[#7A8290] block font-medium">Total Akun Terdaftar</span>
+              <div className="text-2xl font-extrabold text-cyan-700 mt-0.5">
+                {stats.totalUsers} User
               </div>
-              <span className="text-[11px] text-slate-400">Adik & Kakak (Admin)</span>
+              <span className="text-[11px] text-[#7A8290]">Siswa &amp; Mentor</span>
             </div>
 
-            <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-4">
-              <span className="text-xs text-slate-400 block font-medium">Sesi Ujian Selesai / Aktif</span>
-              <div className="text-2xl font-extrabold text-amber-400 mt-0.5">
-                {stats?.totalActiveSessions || 0} Sesi
+            <div className="bg-white border border-[#929AAB]/30 rounded-2xl p-4 shadow-sm">
+              <span className="text-xs text-[#7A8290] block font-medium">Total Sesi Ujian</span>
+              <div className="text-2xl font-extrabold text-amber-700 mt-0.5">
+                {stats.totalActiveSessions} Sesi
               </div>
-              <span className="text-[11px] text-slate-400">Session Log Engine</span>
+              <span className="text-[11px] text-[#7A8290]">
+                {stats.totalPtnPrograms} Prodi PTN Terdaftar
+              </span>
             </div>
           </div>
 
-          {/* Subtests Distribution */}
-          <div className="bg-slate-900/60 border border-slate-800 rounded-3xl p-6">
-            <h3 className="text-base font-bold text-slate-200 mb-4">
+          <div className="bg-white border border-[#929AAB]/30 rounded-3xl p-6 shadow-sm">
+            <h3 className="text-base font-bold text-[#393E46] mb-4">
               Sebaran Butir Bank Soal per 7 Subtes UTBK:
             </h3>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-              {stats?.subtestBreakdown &&
-                Object.entries(stats.subtestBreakdown).map(([subtest, count]) => (
-                  <div
-                    key={subtest}
-                    className="p-3.5 bg-slate-950/60 border border-slate-800 rounded-xl flex items-center justify-between"
-                  >
-                    <div>
-                      <span className="text-xs font-semibold text-slate-300 block">
-                        {subtest.replace(/_/g, ' ')}
-                      </span>
-                      <span className="text-[10px] text-slate-400">Parameter IRT 3PL Terkalibrasi</span>
-                    </div>
-                    <span className="font-mono font-bold text-sm text-indigo-400 px-2 py-0.5 rounded bg-indigo-500/10 border border-indigo-500/20">
-                      {count} Soal
+              {Object.entries(stats.subtestBreakdown).map(([subtest, count]) => (
+                <div
+                  key={subtest}
+                  className="p-3.5 bg-[#F7F7F7] border border-[#929AAB]/25 rounded-xl flex items-center justify-between"
+                >
+                  <div>
+                    <span className="text-xs font-semibold text-[#393E46] block">
+                      {subtest.replace(/_/g, ' ')}
                     </span>
+                    <span className="text-[10px] text-[#7A8290]">Parameter IRT 3PL Terkalibrasi</span>
                   </div>
-                ))}
+                  <span className="font-mono font-bold text-sm text-indigo-700 px-2 py-0.5 rounded bg-indigo-50 border border-indigo-200">
+                    {count} Soal
+                  </span>
+                </div>
+              ))}
             </div>
           </div>
         </div>
